@@ -1,3 +1,5 @@
 node_modules/
 .env
 data/
+build/react-shim.js
+dist/test.html

@@ -60,6 +60,8 @@ function lane(spacingMs, concurrency) {
 }
 const background = lane(150, 1);
 const interactive = lane(60, 3);
+// DIINE's scanner gets its own slow lane (one request at a time) so it never crowds the collector.
+const research = lane(int(env.DIINE_KALSHI_SPACING_MS, 500, 200, 5000), 1);
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -129,6 +131,7 @@ function seriesEntry(s) {
     ticker: s.ticker, title: s.title || s.ticker, category: s.category || '', categories: s.categories || [],
     frequency: s.frequency || '', sources: sources(s.settlement_sources),
     termsUrl: s.contract_terms_url || null, contractUrl: s.contract_url || null,
+    feeType: s.fee_type || null, feeMultiplier: num(s.fee_multiplier),
   };
 }
 
@@ -428,9 +431,9 @@ export async function marketDetail(ticker) {
   };
 }
 
-export function orderbook(ticker) {
+export function orderbook(ticker, opts = {}) {
   return cached(caches.book, ticker, 8e3, async () => {
-    const data = await getJSON(`/markets/${encodeURIComponent(ticker)}/orderbook`, { depth: 10 }, interactive);
+    const data = await getJSON(`/markets/${encodeURIComponent(ticker)}/orderbook`, { depth: opts.depth || 10 }, opts.research ? research : interactive);
     const ob = data.orderbook_fp || {};
     const levels = (arr) => (Array.isArray(arr) ? arr : [])
       .map(([p, q]) => ({ price: centsOf(p), size: num(q) }))
@@ -449,11 +452,15 @@ const RANGES = {
   ALL: { span: null, interval: 1440, ttl: 30 * 60e3, sampling: 'Daily candles' },
 };
 
-export async function history(ticker, rangeId) {
+export async function history(ticker, rangeId, opts = {}) {
   const id = RANGES[rangeId] ? rangeId : '1W';
   const r = RANGES[id];
+  const run = opts.research ? research : interactive;
   return cached(caches.history, `${ticker}|${id}`, r.ttl, async () => {
-    const d = await marketDetail(ticker);
+    // The snapshot already knows the series of open markets; only look the market up when it doesn't.
+    const known = state.markets.get(ticker);
+    const knownEv = known && state.events.get(known.event);
+    const d = knownEv && r.span ? { event: knownEv, market: { opens: null } } : await marketDetail(ticker);
     const series = d.event && d.event.series;
     if (!series) throw new HttpError(404, 'No series for this market');
     const end = Math.floor(Date.now() / 1000);
@@ -462,7 +469,7 @@ export async function history(ticker, rangeId) {
     const base = { ticker, range: id, interval: r.interval, sampling: r.sampling, from: start * 1000, to: end * 1000, observedAt: Date.now() };
     if (start >= end) return { ...base, points: [] };
     const data = await getJSON(`/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(ticker)}/candlesticks`,
-      { start_ts: start, end_ts: end, period_interval: r.interval }, interactive);
+      { start_ts: start, end_ts: end, period_interval: r.interval }, run);
     const side = (o, k) => (o ? centsOf(o[`${k}_dollars`], o[k]) : null);
     const points = (data.candlesticks || []).map((c) => {
       const t = num(c.end_period_ts);
@@ -476,4 +483,50 @@ export async function history(ticker, rangeId) {
     }).filter((p) => Number.isFinite(p.t)).sort((a, b) => a.t - b.t);
     return { ...base, points };
   });
+}
+
+// ---------------------------------------------------------------- DIINE: public trades and fees
+// Kalshi's public trade feed (GET /markets/trades) carries no account identifiers: each trade has a
+// contract count, the Yes and No prices and the side the taker bought.
+function normTrade(x) {
+  const yes = centsOf(x.yes_price_dollars, x.yes_price);
+  const no = centsOf(x.no_price_dollars, x.no_price) ?? (yes != null ? round4(100 - yes) : null);
+  const side = String(x.taker_outcome_side || x.taker_side || '').toLowerCase();
+  const dir = side === 'yes' ? 1 : side === 'no' ? -1 : 0;
+  const size = count(x.count_fp, x.count);
+  const price = dir > 0 ? yes : no;
+  const t = ts(x.created_time);
+  if (!dir || t == null || !(size > 0) || price == null) return null;
+  return { id: String(x.trade_id || `${t}-${size}-${price}`), t, dir, price, priceYes: yes, size, usd: Math.round(size * price) / 100, wallet: null, tx: null, block: !!x.is_block_trade };
+}
+
+const tradeCache = new Map();
+// Trades in one market since `sinceMs`, newest first, up to `maxPages` pages of 1,000.
+export function trades(ticker, { sinceMs = Date.now() - 7 * 86400e3, maxPages = 3, research: slow = true } = {}) {
+  return cached(tradeCache, `${ticker}|${Math.floor(sinceMs / 600e3)}|${maxPages}`, 60e3, async () => {
+    const out = [];
+    let cursor = '';
+    let truncated = false;
+    for (let page = 0; page < maxPages; page++) {
+      const data = await getJSON('/markets/trades', { ticker, min_ts: Math.floor(sinceMs / 1000), limit: 1000, cursor }, slow ? research : interactive);
+      for (const x of data.trades || []) { const n = normTrade(x); if (n) out.push(n); }
+      cursor = data.cursor || '';
+      if (!cursor) break;
+      if (page === maxPages - 1) truncated = true;
+    }
+    out.sort((a, b) => b.t - a.t);
+    return { trades: out, truncated, observedAt: Date.now(), source: `${new URL(BASE).host}/trade-api/v2/markets/trades` };
+  }, 8); // trade lists can hold thousands of rows each: keep only a few, just to share one fetch between callers
+}
+
+// The fee schedule of the series an event belongs to (fee_type and fee_multiplier).
+export async function feeInfo(ticker) {
+  const m = state.markets.get(ticker);
+  const ev = m && state.events.get(m.event);
+  let seriesTicker = ev && ev.series;
+  if (!seriesTicker) { const d = await marketDetail(ticker); seriesTicker = d.event && d.event.series; }
+  if (!seriesTicker) return { type: 'quadratic', multiplier: 1, estimated: true, note: 'Series unknown; standard schedule assumed.' };
+  const s = state.series.get(seriesTicker) || await seriesInfo(seriesTicker).catch(() => null);
+  if (!s || s.feeType == null) return { type: 'quadratic', multiplier: 1, estimated: true, series: seriesTicker, note: 'Series fee fields missing; standard schedule assumed.' };
+  return { type: s.feeType, multiplier: s.feeMultiplier ?? 1, estimated: false, series: seriesTicker };
 }

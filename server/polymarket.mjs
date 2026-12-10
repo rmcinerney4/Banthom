@@ -8,6 +8,7 @@
 // pages read the same as Kalshi's. A missing bid or ask stays null and is never filled in.
 
 import { buildIndex, runQuery, byActivity, mem } from './list-index.mjs';
+import { POLYMARKET_CATEGORY_RATE } from './diine/opportunity.mjs';
 
 const env = process.env;
 const GAMMA = (env.POLYMARKET_GAMMA_BASE || 'https://gamma-api.polymarket.com').replace(/\/+$/, '');
@@ -48,6 +49,8 @@ function lane(spacingMs, concurrency) {
 }
 const background = lane(60, 1);
 const interactive = lane(40, 4);
+// DIINE's scanner: one Data API request at a time on its own lane.
+const research = lane(int(env.DIINE_POLYMARKET_SPACING_MS, 150, 50, 5000), 1);
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -177,6 +180,7 @@ function compactMarket(m, observedAt) {
     ch24: ch == null ? null : Math.round(ch * 1000) / 10,
     vol24: num(m.volume24hr),
     oi: null,
+    liq: num(m.liquidityNum ?? m.liquidity),
     closes: ts(m.endDate || m.endDateIso),
     observedAt,
     ...outcomeNames(m),
@@ -407,18 +411,18 @@ async function yesToken(id) {
   return t;
 }
 
-export function orderbook(id) {
+export function orderbook(id, opts = {}) {
   return cached(caches.book, id, 8e3, async () => {
     const token = await yesToken(id);
-    const data = await getJSON(CLOB, '/book', { token_id: token }, interactive);
+    const data = await getJSON(CLOB, '/book', { token_id: token }, opts.research ? research : interactive);
     const levels = (arr) => (Array.isArray(arr) ? arr : [])
       .map((l) => ({ price: cents(l.price), size: num(l.size) }))
       .filter((l) => l.price != null && l.size != null && l.size > 0);
     // Polymarket lists bids ascending and asks descending (best last); show best first.
     return {
       ticker: id,
-      bids: levels(data.bids).sort((a, b) => b.price - a.price).slice(0, 10),
-      asks: levels(data.asks).sort((a, b) => a.price - b.price).slice(0, 10),
+      bids: levels(data.bids).sort((a, b) => b.price - a.price).slice(0, opts.depth || 10),
+      asks: levels(data.asks).sort((a, b) => a.price - b.price).slice(0, opts.depth || 10),
       observedAt: Date.now(),
     };
   });
@@ -431,15 +435,16 @@ const RANGES = {
   ALL: { interval: 'max', bucket: 86400, ttl: 30 * 60e3, sampling: 'Daily prices' },
 };
 
-export async function history(id, rangeId) {
+export async function history(id, rangeId, opts = {}) {
   const key = RANGES[rangeId] ? rangeId : '1W';
   const r = RANGES[key];
+  const run = opts.research ? research : interactive;
   return cached(caches.history, `${id}|${key}`, r.ttl, async () => {
     const token = await yesToken(id);
     const points = [];
     let cursor = '';
     for (let page = 0; page < 5; page++) {
-      const data = await getJSON(DATA, '/v2/prices-history', cursor ? { token_id: token, cursor } : { token_id: token, interval: r.interval, bucket_seconds: r.bucket }, interactive);
+      const data = await getJSON(DATA, '/v2/prices-history', cursor ? { token_id: token, cursor } : { token_id: token, interval: r.interval, bucket_seconds: r.bucket }, run);
       for (const p of data.data || []) {
         const t = num(p.timestamp);
         const v = cents(p.price);
@@ -459,3 +464,154 @@ export async function history(id, rangeId) {
     };
   });
 }
+
+// ---------------------------------------------------------------- DIINE: public trades, wallets and fees
+// Polymarket's Data API v2 (docs.polymarket.com, "Data API v2") is public and keyless. Trades carry the
+// pseudonymous proxy wallet that took them. DIINE keeps wallet addresses only: it never shows or stores
+// profile names, bios or pictures, and makes no attempt to link a wallet to a person.
+export const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+export const rawMarket = (id) => loadMarket(id);
+
+export async function feeInfo(id) {
+  const m = await loadMarket(id);
+  const fs = m.feeSchedule || m.fee_schedule || null;
+  if (m.feesEnabled === false) return { enabled: false, rate: 0, exponent: 1, estimated: false };
+  if (fs && num(fs.rate) != null) return { enabled: m.feesEnabled !== false, rate: num(fs.rate), exponent: num(fs.exponent) ?? 1, takerOnly: fs.takerOnly !== false, estimated: false };
+  const ev = state.events.get(eventOf(m).ticker) || eventOf(m);
+  const rate = POLYMARKET_CATEGORY_RATE[ev.category] ?? 0.05;
+  return { enabled: true, rate, exponent: 1, estimated: true, note: `No fee schedule on the market; ${ev.category} category rate assumed.` };
+}
+
+const dataCache = { trades: new Map(), stats: new Map(), wallet: new Map(), prev: new Map(), page: new Map() };
+
+function normTrade(x, yesTok) {
+  const token = String(x.token_id || x.asset || '');
+  const idx = num(x.outcome_index);
+  const isYes = token && yesTok ? token === yesTok : idx === 0;
+  const buy = String(x.side || '').toUpperCase() === 'BUY';
+  const p = cents(x.price);
+  const size = num(x.size);
+  const t = num(x.timestamp);
+  if (p == null || !(size > 0) || t == null) return null;
+  const dir = isYes === buy ? 1 : -1;
+  const paid = buy ? p : round4(100 - p);
+  const wallet = typeof x.proxy_wallet === 'string' && ADDRESS.test(x.proxy_wallet) ? x.proxy_wallet.toLowerCase() : null;
+  const tx = typeof x.transaction_hash === 'string' ? x.transaction_hash : null;
+  return { id: `${tx || t}:${token.slice(-6)}:${size}`, t: t * 1000, dir, price: paid, priceYes: isYes ? p : round4(100 - p), size, usd: Math.round(size * paid) / 100, wallet, tx };
+}
+
+// Taker trades in one market since `sinceMs`, newest first, up to `maxPages` pages of 1,000.
+export function trades(id, { sinceMs = Date.now() - 7 * 86400e3, maxPages = 3, research: slow = true } = {}) {
+  return cached(dataCache.trades, `${id}|${Math.floor(sinceMs / 600e3)}|${maxPages}`, 60e3, async () => {
+    const m = await loadMarket(id);
+    const cid = m.conditionId || m.condition_id;
+    if (!cid) throw new HttpError(404, 'This market has no condition id.');
+    noteCondition(cid, String(id));
+    const yesTok = tokensOf(m)[0] || null;
+    const out = [];
+    let cursor = '';
+    let truncated = false;
+    for (let page = 0; page < maxPages; page++) {
+      const params = { condition: cid, limit: 1000, taker_only: 'true' };
+      if (cursor) params.cursor = cursor;
+      const data = await getJSON(DATA, '/v2/trades', params, slow ? research : interactive);
+      let oldest = Infinity;
+      for (const x of data.data || []) {
+        const n = normTrade(x, yesTok);
+        if (!n) continue;
+        oldest = Math.min(oldest, n.t);
+        if (n.t >= sinceMs) out.push(n);
+      }
+      const pg = data.pagination || {};
+      cursor = pg.next_cursor || '';
+      if (!cursor || !pg.has_more || oldest < sinceMs) break;
+      if (page === maxPages - 1) truncated = true;
+    }
+    out.sort((a, b) => b.t - a.t);
+    return { trades: out, truncated, conditionId: cid, observedAt: Date.now(), source: `${new URL(DATA).host}/v2/trades` };
+  }, 8); // trade lists can hold thousands of rows each: keep only a few, just to share one fetch between callers
+}
+
+const tsAny = (v) => {
+  if (v == null || v === '') return null;
+  const n = num(v);
+  if (n != null) return n > 1e12 ? n : n * 1000;
+  return ts(v);
+};
+
+// Wallet history used to profile the trader behind a large trade. Cached for six hours.
+// stats: GET /v2/user-stats (distinct markets traded, join date, all-time P&L);
+// first activity: GET /v2/activity sorted oldest first; 30-day trades for focus.
+export function walletBase(address, { research: slow = true } = {}) {
+  const a = address.toLowerCase();
+  return cached(dataCache.wallet, a, 6 * 3600e3, async () => {
+    const run = slow ? research : interactive;
+    const st = await getJSON(DATA, '/v2/user-stats', { user: a }, run).catch((e) => ({ error: e }));
+    const stats = st && !st.error ? st.data : null;
+    let firstSeen = stats ? tsAny(stats.join_date) : null;
+    if (firstSeen == null) {
+      const first = await getJSON(DATA, '/v2/activity', { user: a, sort_direction: 'ASC', start: 1, limit: 1 }, run).catch(() => null);
+      const row = first && first.data && first.data[0];
+      firstSeen = row ? tsAny(row.timestamp) : null;
+    }
+    const since = Math.floor((Date.now() - 30 * 86400e3) / 1000);
+    const recent = await getJSON(DATA, '/v2/activity', { user: a, type: 'TRADE', start: since, limit: 500 }, run).catch(() => null);
+    const byCondition = {};
+    let total = 0;
+    for (const r of (recent && recent.data) || []) {
+      const usd = num(r.usdc_size) ?? (num(r.size) != null && num(r.price) != null ? num(r.size) * num(r.price) : null);
+      if (usd == null || !r.condition_id) continue;
+      byCondition[r.condition_id] = (byCondition[r.condition_id] || 0) + usd;
+      total += usd;
+    }
+    return {
+      address: a, known: !!stats, marketsTraded: stats ? num(stats.trades) : null, allTimePnl: stats ? num(stats.all_time_pnl) : null,
+      biggestWin: stats ? num(stats.biggest_win) : null, firstSeen, byCondition, recentTradeUsd: total,
+      recentTruncated: !!(recent && recent.pagination && recent.pagination.has_more), observedAt: Date.now(),
+      error: st && st.error ? String(st.error.message || st.error) : null,
+    };
+  }, 600);
+}
+
+// The wallet's last activity before time t (to tell a dormant wallet from an active one).
+export function walletPrevActivity(address, tMs, { research: slow = true } = {}) {
+  const a = address.toLowerCase();
+  const end = Math.floor(tMs / 1000) - 1;
+  return cached(dataCache.prev, `${a}|${end}`, 6 * 3600e3, async () => {
+    const data = await getJSON(DATA, '/v2/activity', { user: a, end, limit: 1 }, slow ? research : interactive);
+    const row = data && data.data && data.data[0];
+    return row ? tsAny(row.timestamp) : null;
+  }, 1000);
+}
+
+// Everything the wallet page shows: stats, recent activity and positions. Public data only.
+export function walletPage(address) {
+  const a = address.toLowerCase();
+  return cached(dataCache.page, a, 120e3, async () => {
+    const [base, activity, open, closed] = await Promise.all([
+      walletBase(a, { research: false }),
+      getJSON(DATA, '/v2/activity', { user: a, limit: 100 }, interactive),
+      getJSON(DATA, '/v2/positions', { user: a, status: 'OPEN', limit: 25 }, interactive).catch(() => null),
+      getJSON(DATA, '/v2/positions', { user: a, status: 'CLOSED', limit: 25 }, interactive).catch(() => null),
+    ]);
+    const pos = (d) => ((d && d.data) || []).map((r) => ({
+      title: r.title || r.event_title || '', outcome: r.outcome || '', conditionId: r.condition_id || null, marketId: marketForCondition(r.condition_id), slug: r.event_slug || r.slug || '',
+      size: num(r.current_size), avgPrice: cents(r.avg_price), currentPrice: cents(r.current_price), currentValue: num(r.current_value),
+      costUsd: num(r.total_cost_usdc ?? r.entry_cost_usdc), realizedPnl: num(r.realized_pnl), unrealizedPnl: num(r.unrealized_pnl), totalPnl: num(r.total_pnl),
+      firstEntryAt: tsAny(r.first_entry_at), lastEventAt: tsAny(r.last_event_at), endDate: ts(r.end_date),
+    }));
+    const acts = ((activity && activity.data) || []).map((r) => ({
+      type: r.type || '', t: tsAny(r.timestamp), conditionId: r.condition_id || null, marketId: marketForCondition(r.condition_id), title: r.title || '', slug: r.event_slug || r.slug || '',
+      side: r.side || '', outcome: r.outcome || '', size: num(r.size), price: cents(r.price), usd: num(r.usdc_size), tx: r.transaction_hash || null,
+    }));
+    const { byCondition, ...summary } = base;
+    return { ...summary, activity: acts, activityMore: !!(activity && activity.pagination && activity.pagination.has_more), open: pos(open), closed: pos(closed), observedAt: Date.now(), source: `${new URL(DATA).host}/v2` };
+  }, 50);
+}
+
+// Which open Banthom market a condition id belongs to (for linking wallet activity).
+export function marketForCondition(cid) {
+  return conditionIndex.get(cid) || null;
+}
+const conditionIndex = new Map();
+export function noteCondition(cid, id) { if (cid && id) { conditionIndex.set(cid, id); if (conditionIndex.size > 20000) conditionIndex.delete(conditionIndex.keys().next().value); } }
