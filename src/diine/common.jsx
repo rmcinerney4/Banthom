@@ -1,12 +1,21 @@
 // DIINE shared pieces: API paths, formatting, badges and the live status strip.
 import React from 'react';
 import { Icon, Badge, InfoTip } from '../ui/core.jsx';
-import { usePolled, useRealNow } from '../data/live.js';
+import { usePolled, useRealNow, marketHref, compareHref, eventHref } from '../data/live.js';
 import { fmtAge, fmtInt, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
 
 const CFG = (typeof window !== 'undefined' && window.__BANTHOM__) || null;
 export const DIINE_ON = !!(CFG && CFG.diine && CFG.diine.enabled);
 export const LLM_ON = !!(CFG && CFG.diine && CFG.diine.llm);
+// DIINE is its own site (/diine, or its own domain). These are the two sites' addresses relative to each other.
+export const BANTHOM_URL = (CFG && CFG.banthomUrl) || '/';
+export const DIINE_URL = (CFG && CFG.diineUrl) || '/diine';
+export const bMarket = (id) => BANTHOM_URL + marketHref(id);
+export const bCompare = (pairId) => BANTHOM_URL + compareHref(pairId);
+export const bEvent = (venue, ev) => BANTHOM_URL + eventHref(venue, ev);
+export function useDiineTitle(title) {
+  React.useEffect(() => { document.title = title ? `${title} · DIINE` : 'DIINE · Prediction market intelligence'; }, [title]);
+}
 
 const qs = (p) => new URLSearchParams(Object.entries(p).filter(([, v]) => v != null && v !== '' && v !== 'all')).toString();
 export const DAPI = {
@@ -21,15 +30,30 @@ export const DAPI = {
 };
 
 export const diineHref = {
-  home: '#app-diine',
-  opportunities: '#app-diine-opportunities',
-  model: '#app-diine-model',
-  market: (id) => { const i = String(id).indexOf(':'); return `#app-diine-m-${id.slice(0, i)}-${id.slice(i + 1)}`; },
-  wallet: (a) => `#app-diine-w-${a}`,
-  opportunity: (id) => `#app-diine-o-${id}`,
+  home: '#anomalies',
+  opportunities: '#opportunities',
+  model: '#model',
+  market: (id) => { const i = String(id).indexOf(':'); return `#m-${id.slice(0, i)}-${id.slice(i + 1)}`; },
+  wallet: (a) => `#w-${a}`,
+  opportunity: (id) => `#o-${id}`,
 };
+// Links from Banthom into the DIINE site.
+export const diineLink = (hash = '') => `${DIINE_URL}${hash}`;
 
 export const useDiineStatus = () => usePolled(DIINE_ON ? DAPI.status : null, 30000);
+
+// ---------------------------------------------------------------- Brand
+export function DiineMark({ size = 28 }) {
+  return (
+    <svg viewBox="0 0 28 28" width={size} height={size} aria-hidden="true" focusable="false" className="ds-mark">
+      <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--accent-subtle)" stroke="var(--accent)" strokeWidth="1.5" />
+      <circle cx="14" cy="14" r="7.5" fill="none" stroke="var(--accent)" strokeWidth="1.25" opacity="0.45" />
+      <circle cx="14" cy="14" r="3.5" fill="none" stroke="var(--accent)" strokeWidth="1.25" opacity="0.7" />
+      <path d="M14 14 L20.2 8.6" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="19" cy="17.5" r="1.9" fill="var(--warning)" />
+    </svg>
+  );
+}
 
 // ---------------------------------------------------------------- Formatting
 export function fmtUsd(n, { compact = false, cents = false } = {}) {

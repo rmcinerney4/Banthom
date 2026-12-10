@@ -25,7 +25,7 @@ before(async () => {
     ...process.env, PORT: String(sp), REVIEW_KEY: 'test', REVIEWS_FILE: path.join(dir, 'reviews.json'),
     KALSHI_API_BASE: `http://127.0.0.1:${kp}/trade-api/v2`, POLYMARKET_GAMMA_BASE: `http://127.0.0.1:${pp}`, POLYMARKET_CLOB_BASE: `http://127.0.0.1:${pp}`, POLYMARKET_DATA_BASE: `http://127.0.0.1:${pp}`,
     DIINE_FIRST_SCAN_SECONDS: '0', DIINE_KALSHI_SPACING_MS: '200', DIINE_POLYMARKET_SPACING_MS: '50',
-    ANTHROPIC_API_KEY: 'test-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${pp}`,
+    ANTHROPIC_API_KEY: 'test-key', DIINE_HOSTS: 'diine.example.test', BANTHOM_URL: 'https://banthom.example.test', ANTHROPIC_BASE_URL: `http://127.0.0.1:${pp}`,
   };
   const server = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], { env, cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
   procs.push(server);
@@ -97,7 +97,7 @@ test('wallet page shows the address, public activity and DIINE markets', async (
   assert.equal(body.byCondition, undefined);
 });
 
-test('validation summary, input checks and the /diine redirect', async () => {
+test('validation summary, input checks, and the DIINE site at /diine and on its own host', async () => {
   const v = await get('/api/diine/validation');
   assert.equal(v.status, 200);
   assert.ok(v.body.detections >= 2 && Array.isArray(v.body.bands));
@@ -105,9 +105,18 @@ test('validation summary, input checks and the /diine redirect', async () => {
   assert.equal((await get('/api/diine/markets/nowhere/1')).status, 404);
   assert.equal((await get('/api/diine/wallets/0x12')).status, 404);
   assert.equal((await get('/api/diine/opportunities/zzzz')).status, 404);
-  const r = await get('/diine');
-  assert.equal(r.status, 302);
-  assert.match(r.headers.get('location'), /#app-diine$/);
+  const r = await fetch(`${base}/diine`);
+  const html = await r.text();
+  assert.equal(r.status, 200);
+  assert.match(html, /<title>DIINE/, '/diine serves the DIINE site');
+  assert.match(html, /"banthomUrl":"\/"/);
+  const b = await (await fetch(`${base}/`)).text();
+  assert.match(b, /<title>Banthom<\/title>/, '/ still serves Banthom');
+  const h = await (await fetch(`${base}/`, { headers: { 'x-forwarded-host': 'diine.example.test' } })).text();
+  assert.match(h, /<title>DIINE/, 'a DIINE_HOSTS domain serves DIINE at /');
+  assert.match(h, /"banthomUrl":"https:\/\/banthom.example.test\/"/);
+  const hb = await (await fetch(`${base}/banthom`, { headers: { 'x-forwarded-host': 'diine.example.test' } })).text();
+  assert.match(hb, /<title>Banthom<\/title>/);
 });
 
 test('the optional AI explanation is POST-only and cites sources', async () => {

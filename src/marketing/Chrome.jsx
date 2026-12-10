@@ -1,4 +1,5 @@
 import React from 'react';
+import { DIINE_ON, diineLink } from '../diine/common.jsx';
 import { Icon, Logo, Button, IconButton, Sheet } from '../ui/core.jsx';
 import { useDismiss } from '../lib/hooks.js';
 import { cx } from '../lib/format.js';
@@ -77,6 +78,7 @@ export function MarketingHeader({ route }) {
             <li><NavDropdown id="features" label="Features" items={NAV.features} open={open} setOpen={setOpen} wide /></li>
             <li><NavDropdown id="solutions" label="Solutions" items={NAV.solutions} open={open} setOpen={setOpen} /></li>
             <li><a className="nav-link" href="#pricing" aria-current={route === 'pricing' ? 'page' : undefined}>Pricing</a></li>
+            {DIINE_ON && <li><a className="nav-link" href={diineLink()}>DIINE</a></li>}
             <li className="nav-xl"><NavDropdown id="resources" label="Resources" items={NAV.resources} open={open} setOpen={setOpen} /></li>
             <li className="nav-lg-only">
               <NavDropdown id="more" label="More" items={[{ href: '#product', icon: 'layout-dashboard', label: 'Product tour', desc: 'One terminal, the full picture.' }, ...NAV.resources]} open={open} setOpen={setOpen} />
@@ -96,6 +98,7 @@ export function MarketingHeader({ route }) {
           <p className="drawer-group">Solutions</p>
           {NAV.solutions.map((it) => <a key={it.href} href={it.href} className="drawer-link drawer-sub"><Icon n={it.icon} size={18} />{it.label}</a>)}
           <a href="#pricing" className="drawer-link">Pricing</a>
+          {DIINE_ON && <a href={diineLink()} className="drawer-link">DIINE</a>}
           <p className="drawer-group">Resources</p>
           {NAV.resources.map((it) => <a key={it.href} href={it.href} className="drawer-link drawer-sub"><Icon n={it.icon} size={18} />{it.label}</a>)}
         </nav>

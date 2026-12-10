@@ -2,13 +2,12 @@
 import React from 'react';
 import { Icon, Button, Badge, Panel, EmptyState, Banner, PageHeader, Skeleton, Tabs, TabPanel, VenueBadge, Delta, InfoTip, KeyValue } from '../ui/core.jsx';
 import { PriceChart, OrderLadder } from '../charts/charts.jsx';
-import { usePolled, useRealNow, LIVE_VENUES, venueName, marketHref, compareHref } from '../data/live.js';
+import { usePolled, useRealNow, LIVE_VENUES, venueName } from '../data/live.js';
 import { useMedia } from '../lib/hooks.js';
 import { fmtAge, fmtInt, fmtCents, fmtCentsAuto, fmtDateShort, fmtDateTimeShort, fmtTimeSec, fmtUntil, cx, isNum, DASH } from '../lib/format.js';
-import { useTitle, usePageCrumbs } from '../terminal/kit.jsx';
 import {
   DAPI, diineHref, LLM_ON, fmtUsd, fmtPct, shortAddr, polygonTx, ScoreBadge, ConfidenceBadge, TypeChips, ClassBadge,
-  ResearchNote, SourceList, Cite,
+  ResearchNote, SourceList, Cite, useDiineTitle, bMarket, bCompare,
 } from './common.jsx';
 
 const { useState } = React;
@@ -30,8 +29,7 @@ export function DiineMarket({ venue, id }) {
   const v = LIVE_VENUES[venue];
   const row = data && data.row;
   const title = row ? (row.multi ? `${row.eventTitle}: ${row.label}` : row.eventTitle || row.label) : id;
-  useTitle(`DIINE · ${title}`);
-  usePageCrumbs([{ label: 'DIINE', href: diineHref.home }, { label: data ? 'Market analysis' : 'Analyzing…' }]);
+  useDiineTitle(`${title}`);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -43,7 +41,7 @@ export function DiineMarket({ venue, id }) {
     if (error) {
       return (
         <div className="page-stack diine">
-          <PageHeader title="Market analysis" crumbs={[{ label: 'DIINE', href: diineHref.home }, { label: 'Market' }]} />
+          <PageHeader title="Market analysis" crumbs={[{ label: 'Unusual activity', href: diineHref.home }, { label: 'Market' }]} />
           <EmptyState title={error.status === 404 ? 'Market not found.' : error.status === 429 ? 'Too many analyses at once.' : 'Couldn’t analyze this market.'}
             action={<><Button variant="secondary" icon="refresh-cw" onClick={retry}>Try again</Button> <Button variant="ghost" href={diineHref.home}>Back to DIINE</Button></>}>
             {error.message}
@@ -54,7 +52,7 @@ export function DiineMarket({ venue, id }) {
     return (
       <div className="page-stack diine" aria-busy="true">
         <PageHeader title="Analyzing market…" sub={`Fetching ${venueName(venue)} trades, seven days of hourly prices and the order book. This can take a few seconds.`}
-          crumbs={[{ label: 'DIINE', href: diineHref.home }, { label: 'Market' }]} />
+          crumbs={[{ label: 'Unusual activity', href: diineHref.home }, { label: 'Market' }]} />
         <div className="grid">
           <div className="s-4"><Skeleton h={220} /></div>
           <div className="s-8"><Skeleton h={220} /></div>
@@ -66,7 +64,7 @@ export function DiineMarket({ venue, id }) {
   const a = data.assessment;
   return (
     <div className="page-stack diine">
-      <PageHeader title={title} crumbs={[{ label: 'DIINE', href: diineHref.home }, { label: 'Market analysis' }]}
+      <PageHeader title={title} crumbs={[{ label: 'Unusual activity', href: diineHref.home }, { label: 'Market analysis' }]}
         meta={<>
           <VenueBadge venue={venue} full />
           {row && <Badge tone="muted">{row.category}</Badge>}
@@ -74,7 +72,7 @@ export function DiineMarket({ venue, id }) {
         </>}
         actions={<>
           <Button variant="secondary" icon="refresh-cw" loading={refreshing} onClick={refresh}>Re-analyze</Button>
-          <Button variant="ghost" href={marketHref(data.id)} iconRight="arrow-right">Market page</Button>
+          <Button variant="ghost" href={bMarket(data.id)} iconRight="arrow-right">Market page</Button>
         </>} />
       {refreshErr && <Banner tone="warning" title="Couldn’t re-analyze.">{refreshErr.message}</Banner>}
       {error && <Banner tone="warning" icon="wifi-off" title="Connection lost.">Showing the analysis from {fmtTimeSec(data.analyzedAt)}. {error.message}</Banner>}
@@ -409,7 +407,7 @@ function Related({ data }) {
           <a href={diineHref.market(pair.other.id)}>{pair.other.multi ? `${pair.other.eventTitle}: ${pair.other.label}` : pair.other.eventTitle || pair.other.label}</a>
           <span className="num">{fmtCentsAuto(pair.other.mid)}</span>
           <Badge tone={pair.status === 'verified' ? 'success' : 'muted'} size="sm">{pair.status === 'verified' ? 'Verified pair' : 'Suggested pair'}</Badge>
-          <a className="small" href={compareHref(pair.id)}>Compare</a>
+          <a className="small" href={bCompare(pair.id)}>Compare</a>
         </p>
       ) : <p className="muted small">No paired market found.</p>}
       {data.opportunities.length > 0 && (

@@ -31,21 +31,25 @@ hub.init(VENUES, matcher);
 diine.init(hub, VENUES, matcher);
 config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured() };
 
-// ---- Page: the built app wrapped in a full document, with the runtime config injected.
-let fragment;
-try {
-  fragment = fs.readFileSync(new URL('./dist/banthom.html', import.meta.url), 'utf8');
-} catch {
-  console.error('dist/banthom.html is missing. Run `npm run build` first.');
-  process.exit(1);
+// ---- Pages: each built site wrapped in a full document, with the runtime config injected.
+// DIINE is its own site: at /diine on Banthom's address, and at / on any host listed in DIINE_HOSTS
+// (for example a custom domain such as diine.example.com pointed at this service).
+const DIINE_HOSTS = new Set(String(process.env.DIINE_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean));
+const BANTHOM_URL = String(process.env.BANTHOM_URL || '').replace(/\/+$/, '');
+function readFragment(file) {
+  try { return fs.readFileSync(new URL(`./dist/${file}`, import.meta.url), 'utf8'); } catch {
+    console.error(`dist/${file} is missing. Run \`npm run build\` first.`);
+    process.exit(1);
+  }
 }
-const cut = fragment.indexOf('<div id="root"');
-const html = `<!doctype html>
+function page(fragment, cfg) {
+  const cut = fragment.indexOf('<div id="root"');
+  const body = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<script>window.__BANTHOM__ = ${JSON.stringify(config).replace(/</g, '\\u003c')};</script>
+<script>window.__BANTHOM__ = ${JSON.stringify(cfg).replace(/</g, '\\u003c')};</script>
 ${cut >= 0 ? fragment.slice(0, cut) : fragment}
 </head>
 <body>
@@ -53,7 +57,19 @@ ${cut >= 0 ? fragment.slice(cut) : ''}
 </body>
 </html>
 `;
-const htmlGz = zlib.gzipSync(html);
+  return { body, gz: zlib.gzipSync(body) };
+}
+const banthomFragment = readFragment('banthom.html');
+const diineFragment = readFragment('diine.html');
+const banthomOnDiineHost = BANTHOM_URL ? `${BANTHOM_URL}/` : null;
+const PAGES = {
+  // Banthom on its own address links to DIINE at /diine; on a DIINE host, DIINE sits at /.
+  banthom: page(banthomFragment, { ...config, diineUrl: '/diine', banthomUrl: '/' }),
+  diine: page(diineFragment, { ...config, diineUrl: '/diine', banthomUrl: '/' }),
+  diineHost: page(diineFragment, { ...config, diineUrl: '/', banthomUrl: banthomOnDiineHost || '/banthom' }),
+  banthomOnDiineHost: page(banthomFragment, { ...config, diineUrl: '/', banthomUrl: '/banthom' }),
+};
+const hostOf = (req) => String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
 
 const BASE_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' };
 const wantsGzip = (req) => /\bgzip\b/.test(req.headers['accept-encoding'] || '');
@@ -226,7 +242,6 @@ async function route(req, res) {
   }
   if (p === '/healthz') return send(req, res, 200, 'ok', 'text/plain; charset=utf-8', { 'cache-control': 'no-store' });
   if (p === '/api/config') return json(req, res, 200, config);
-  if (p === '/diine' || p === '/diine/') { res.writeHead(302, { ...BASE_HEADERS, location: '/#app-diine' }); return res.end(); }
   if (p.startsWith('/api/diine/')) return diineRoute(req, res, p, url);
 
   // ---- Cross-venue API
@@ -275,7 +290,9 @@ async function route(req, res) {
   if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
 
   // Everything else is the single-page app; its routes live in the URL hash.
-  return send(req, res, 200, html, 'text/html; charset=utf-8', { 'cache-control': 'no-cache' }, htmlGz);
+  const onDiineHost = DIINE_HOSTS.has(hostOf(req));
+  const pg = onDiineHost ? (p === '/banthom' || p === '/banthom/' ? PAGES.banthomOnDiineHost : PAGES.diineHost) : p === '/diine' || p === '/diine/' ? PAGES.diine : PAGES.banthom;
+  return send(req, res, 200, pg.body, 'text/html; charset=utf-8', { 'cache-control': 'no-cache' }, pg.gz);
 }
 
 const server = http.createServer((req, res) => {

@@ -163,3 +163,52 @@
 .d-val th[scope="row"] { color: var(--text); font-weight: 500; white-space: nowrap; }
 .d-val td { white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
 .d-val-control th, .d-val-control td { border-top: 1px solid var(--border-strong); }
+
+/* ---------------------------------------------------------------- The DIINE site shell */
+.ds { min-height: 100vh; display: flex; flex-direction: column; background: var(--canvas); }
+.ds-header { position: sticky; top: 0; z-index: 40; background: rgba(11, 16, 22, 0.92); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+.ds-header-in { display: flex; align-items: center; gap: 24px; max-width: 1440px; margin: 0 auto; height: 60px; padding: 0 max(24px, env(safe-area-inset-right, 0px)) 0 max(24px, env(safe-area-inset-left, 0px)); }
+.ds-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; border-radius: var(--r-sm); flex: none; }
+.ds-word { font: 600 18px/1 var(--font-mono); letter-spacing: 0.18em; }
+.ds-tag { padding-left: 10px; border-left: 1px solid var(--border); color: var(--text-3); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.ds-nav { display: flex; align-items: stretch; gap: 4px; height: 100%; margin-left: 8px; }
+.ds-nav-item { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--text-2); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.ds-nav-item:hover { color: var(--text); }
+.ds-nav-item.is-active { color: var(--text); border-bottom-color: var(--accent); }
+.ds-nav-short { display: none; }
+.ds-count { min-width: 20px; height: 18px; padding: 0 6px; border-radius: var(--r-pill); background: var(--elevated); color: var(--text-2); font: 500 11px/18px var(--font-mono); text-align: center; }
+.ds-nav-item.is-active .ds-count { background: var(--accent-subtle); color: var(--accent); }
+.ds-right { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
+.ds-main { flex: 1 0 auto; width: 100%; max-width: 1440px; margin: 0 auto; padding: 24px max(24px, env(safe-area-inset-right, 0px)) 40px max(24px, env(safe-area-inset-left, 0px)); }
+.ds-footer { border-top: 1px solid var(--border); background: var(--surface); }
+.ds-footer-in { max-width: 1440px; margin: 0 auto; padding: 20px 24px calc(24px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 10px; }
+.ds-footer-note { display: flex; gap: 8px; margin: 0; color: var(--text-3); font-size: 12px; line-height: 18px; max-width: 880px; }
+.ds-footer-note .icon { flex: none; margin-top: 2px; }
+.ds-footer-links { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0; color: var(--text-3); font-size: 12px; }
+.ds-footer-links a { color: var(--text-2); }
+@media (max-width: 1180px) { .ds-tag { display: none; } }
+@media (max-width: 900px) {
+  .ds-nav-long { display: none; }
+  .ds-nav-short { display: inline; }
+}
+@media (max-width: 767px) {
+  .ds-header-in { flex-wrap: wrap; height: auto; gap: 0 12px; padding: 0 max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); }
+  .ds-brand { height: 52px; }
+  .ds-word { font-size: 16px; }
+  .ds-nav { order: 3; width: 100%; height: 44px; margin: 0 -4px; overflow-x: auto; scrollbar-width: none; }
+  .ds-nav::-webkit-scrollbar { display: none; }
+  .ds-nav-item { padding: 0 10px; }
+  .ds-main { padding: 16px max(16px, env(safe-area-inset-right, 0px)) 32px max(16px, env(safe-area-inset-left, 0px)); }
+  .ds-footer-in { padding-left: 16px; padding-right: 16px; }
+}
+@media (max-width: 420px) { .ds-status { display: none; } }
+
+/* DIINE link in Banthom's top bar */
+.topbar-diine { flex: none; gap: 6px; }
+.topbar-diine .ds-mark { flex: none; }
+@media (max-width: 767px) { .topbar-diine-word-long { display: none; } }
+@media (max-width: 480px) {
+  .ds-nav { margin: 0; }
+  .ds-nav-item { flex: 1 1 auto; justify-content: center; padding: 0 6px; gap: 6px; }
+  .ds-nav-item .icon { display: none; }
+}

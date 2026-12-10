@@ -59,7 +59,7 @@ own resolution text.
 
 ## DIINE (anomalies and opportunities)
 
-`#app-diine` (or `/diine`) is the DIINE research section: an anomaly scanner that scores Kalshi and
+DIINE is a companion website at `/diine` (or its own domain via `DIINE_HOSTS`), served by the same server: an anomaly scanner that scores Kalshi and
 Polymarket markets 0–100 on unusual trading (trade size, volume, repricing, wallet behaviour,
 one-sided flow, late trading, book imbalance) and an opportunity engine that checks cross-venue pairs
 and outcome sets after fees and order-book depth. It runs on the same public, keyless venue APIs,

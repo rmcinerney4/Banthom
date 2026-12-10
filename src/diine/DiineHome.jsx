@@ -1,33 +1,32 @@
 // DIINE home: status header and three views (anomaly screener, opportunity scanner, model and validation).
 import React from 'react';
 import { Icon, Button, Badge, Panel, EmptyState, Banner, PageHeader, Skeleton, Segmented, VenueBadge, Delta, InfoTip } from '../ui/core.jsx';
-import { usePolled, useRealNow, LIVE_VENUES, VENUE_KEYS, venueName, marketHref } from '../data/live.js';
+import { usePolled, useRealNow, LIVE_VENUES, VENUE_KEYS, venueName } from '../data/live.js';
 import { useStored, useMedia, go } from '../lib/hooks.js';
 import { fmtAge, fmtInt, fmtCentsAuto, fmtDateTimeShort, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
-import { useTitle, SortHeader, rowKeyNav } from '../terminal/kit.jsx';
+import { SortHeader, rowKeyNav } from '../terminal/kit.jsx';
 import {
-  DAPI, diineHref, useDiineStatus, fmtUsd, fmtPct, fmtDays, ScoreBadge, ConfidenceBadge, TypeChips, ClassBadge, CLASS_HELP,
-  StatusStrip, ResearchNote,
+  DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ScoreBadge, ConfidenceBadge, TypeChips, ClassBadge, CLASS_HELP,
+  StatusStrip, useDiineTitle,
 } from './common.jsx';
 
 const { useState, useEffect, useMemo } = React;
 
-const VIEWS = [
-  { id: 'anomalies', label: 'Anomalies', icon: 'radar', href: diineHref.home },
-  { id: 'opportunities', label: 'Opportunities', icon: 'scale', href: diineHref.opportunities },
-  { id: 'model', label: 'Model & validation', icon: 'microscope', href: diineHref.model },
-];
+const VIEW_HEAD = {
+  anomalies: ['Unusual activity', 'Kalshi and Polymarket markets ranked by how unusual their recent trading is against their own history. Open a market for the evidence behind its score.'],
+  opportunities: ['Opportunities', 'Price gaps between the same question on both venues, and outcome sets that cost less than they pay, after fees and order-book depth.'],
+  model: ['Model and validation', 'How the DIINE Anomaly Score is built, how well it has done since launch, and where every number comes from.'],
+};
 
-export function DiineHome({ view = 'anomalies' }) {
-  useTitle(view === 'anomalies' ? 'DIINE · Anomalies' : view === 'opportunities' ? 'DIINE · Opportunities' : 'DIINE · Model');
-  const { data: status, error } = useDiineStatus();
+export function DiineHome({ view = 'anomalies', status, error }) {
+  useDiineTitle(VIEW_HEAD[view][0]);
+  const [title, sub] = VIEW_HEAD[view];
   return (
     <div className="page-stack diine">
-      <PageHeader title="DIINE"
-        sub="Prediction-market intelligence for Kalshi and Polymarket: unusual trading activity and pricing gaps, scored from public venue data with the evidence behind every number." />
+      <PageHeader title={title} sub={sub} />
       <StatusStrip status={status} error={error} />
       {status && status.monitoring === 'waiting for venue data' && (
-        <Banner tone="info" icon="hourglass" title="Waiting for the first market snapshot.">DIINE starts scanning once Banthom has loaded every open market from both venues. This takes a few minutes after the server starts.</Banner>
+        <Banner tone="info" icon="hourglass" title="Waiting for the first market snapshot.">DIINE starts scanning once every open market from both venues has loaded. This takes a few minutes after the server starts.</Banner>
       )}
       {status && status.monitoring === 'starting' && (
         <Banner tone="info" icon="hourglass" title="The first scan hasn’t finished yet.">Markets you open are analyzed on demand in the meantime.</Banner>
@@ -36,19 +35,9 @@ export function DiineHome({ view = 'anomalies' }) {
         <Banner tone="warning" icon="clock" title="Scanning is behind schedule.">The last cycle finished {status.lastScanAt ? fmtDateTimeShort(status.lastScanAt) : 'a while ago'}. Scores below may be out of date.</Banner>
       )}
       {status && status.saveError && <Banner tone="warning" title="Detection history isn’t being saved.">{status.saveError}</Banner>}
-      <nav className="d-views" aria-label="DIINE views">
-        {VIEWS.map((v) => (
-          <a key={v.id} href={v.href} className={cx('d-view', view === v.id && 'is-active')} aria-current={view === v.id ? 'page' : undefined}>
-            <Icon n={v.icon} size={16} />{v.label}
-            {v.id === 'anomalies' && status ? <span className="d-view-n">{status.activeSignals}</span> : null}
-            {v.id === 'opportunities' && status ? <span className="d-view-n">{(status.opportunities.executable || 0) + (status.opportunities.potential || 0) + (status.opportunities.statistical || 0)}</span> : null}
-          </a>
-        ))}
-      </nav>
       {view === 'anomalies' && <Screener />}
       {view === 'opportunities' && <Opportunities />}
       {view === 'model' && <ModelView status={status} />}
-      <ResearchNote />
     </div>
   );
 }
@@ -393,15 +382,3 @@ const SOURCE_LABEL = {
   'kalshi-trades': 'Kalshi trades', 'kalshi-history': 'Kalshi candlesticks', 'kalshi-book': 'Kalshi order books',
   'polymarket-trades': 'Polymarket trades (Data API)', 'polymarket-history': 'Polymarket price history', 'polymarket-book': 'Polymarket order books (CLOB)', 'polymarket-wallets': 'Polymarket wallet profiles (Data API)',
 };
-
-export function DiineOff() {
-  useTitle('DIINE');
-  return (
-    <div className="page-stack">
-      <PageHeader title="DIINE" crumbs={[{ label: 'DIINE' }]} />
-      <EmptyState title="DIINE isn’t running on this server." action={<Button variant="secondary" href="#app-dashboard">Back to overview</Button>}>
-        DIINE needs the Banthom server with live venue data and DIINE_ENABLED left on. This copy runs without it.
-      </EmptyState>
-    </div>
-  );
-}

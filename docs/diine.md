@@ -13,17 +13,27 @@ trading advice, and DIINE never places orders.
 
 ## Where it lives
 
-| Route | What it shows |
-| --- | --- |
-| `#app-diine` (also `/diine`) | Status strip and the anomaly screener |
-| `#app-diine-opportunities` | Opportunity scanner and the four classes |
-| `#app-diine-model` | Factors and weights, forward validation, data-source health |
-| `#app-diine-m-<venue>-<id>` | Market workspace: score, chart with markers, factors, explanation, trades, wallets, order book, timeline, related markets, sources |
-| `#app-diine-w-<address>` | Wallet page (Polymarket addresses only) |
-| `#app-diine-o-<id>` | Opportunity detail: legs, fills, fees, net, capital, lockup, maximum loss, risks |
+DIINE is its own website, served by the Banthom server and sharing its live venue data:
 
-DIINE is in the sidebar, the phone "More" sheet and the command palette. Every market page has an
-"Analyze in DIINE" button.
+- **`/diine`** on Banthom's address (for example `https://web-production-171094a8.up.railway.app/diine`).
+- **Its own domain**, once one is pointed at the Railway service: list it in `DIINE_HOSTS` and DIINE is
+  served at `/` there. Set `BANTHOM_URL` to Banthom's address so DIINE's links back to Banthom are
+  absolute; without it they go to `/banthom` on the DIINE domain.
+
+| Route (hash) | What it shows |
+| --- | --- |
+| `#anomalies` (default) | Status strip and the anomaly screener |
+| `#opportunities` | Opportunity scanner and the four classes |
+| `#model` | Factors and weights, forward validation, data-source health |
+| `#m-<venue>-<id>` | Market workspace: score, chart with markers, factors, explanation, trades, wallets, order book, timeline, related markets, sources |
+| `#w-<address>` | Wallet page (Polymarket addresses only) |
+| `#o-<id>` | Opportunity detail: legs, fills, fees, net, capital, lockup, maximum loss, risks |
+
+DIINE has its own header, navigation and footer. Banthom links to it from the terminal's top bar, the
+public site's header, the search palette and every market page ("Analyze in DIINE"); old
+`#app-diine…` links forward to the matching DIINE page. The two sites are built from one source tree
+(`build/build.mjs` writes `dist/banthom.html` and `dist/diine.html`; the DIINE entry is
+`src/diine/main.jsx`, its shell `src/diine/DiineApp.jsx`).
 
 ## Architecture
 
@@ -176,6 +186,8 @@ imbalance is a single snapshot), and Polymarket US (a separate exchange with its
 | `DIINE_KALSHI_SPACING_MS`, `DIINE_POLYMARKET_SPACING_MS` | `500`, `150` | gap between DIINE's venue calls |
 | `DIINE_FIRST_SCAN_SECONDS` | `240` | delay before the first cycle after start-up |
 | `DIINE_FILE` | `diine.json` next to `REVIEWS_FILE` | detection history (put it on the Railway volume) |
+| `DIINE_HOSTS` | unset | comma-separated domains that serve DIINE at `/` (for a custom domain) |
+| `BANTHOM_URL` | unset | Banthom's address, used for links from a DIINE domain back to Banthom |
 | `ANTHROPIC_API_KEY` | unset | turns on "Write a summary with Claude" on market pages |
 | `DIINE_LLM_MODEL` | `claude-sonnet-5-5` | model for those summaries |
 

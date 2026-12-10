@@ -2,22 +2,20 @@
 // Only the address is shown. Names, pseudonyms and bios from Polymarket profiles are never displayed.
 import React from 'react';
 import { Icon, Button, Badge, Panel, EmptyState, Banner, PageHeader, Skeleton, KeyValue } from '../ui/core.jsx';
-import { usePolled, marketHref } from '../data/live.js';
+import { usePolled } from '../data/live.js';
 import { useCopy } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 import { fmtInt, fmtCentsAuto, fmtDateShort, fmtDateTimeShort, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
-import { useTitle, usePageCrumbs } from '../terminal/kit.jsx';
-import { DAPI, diineHref, fmtUsd, shortAddr, polygonTx, polygonAddr, ScoreBadge, ResearchNote } from './common.jsx';
+import { DAPI, diineHref, fmtUsd, shortAddr, polygonTx, polygonAddr, ScoreBadge, ResearchNote, useDiineTitle } from './common.jsx';
 
 export function DiineWallet({ address }) {
   const a = String(address).toLowerCase();
   const { data, error, loading, retry } = usePolled(DAPI.wallet(a), 5 * 60e3, { keep: true });
   const copy = useCopy();
   const { toast } = useStore();
-  useTitle(`DIINE · Wallet ${shortAddr(a)}`);
-  usePageCrumbs([{ label: 'DIINE', href: diineHref.home }, { label: 'Wallet' }]);
+  useDiineTitle(`Wallet ${shortAddr(a)}`);
   const header = (
-    <PageHeader title={<span className="mono d-addr">{a}</span>} crumbs={[{ label: 'DIINE', href: diineHref.home }, { label: 'Wallet' }]}
+    <PageHeader title={<span className="mono d-addr">{a}</span>} crumbs={[{ label: 'Unusual activity', href: diineHref.home }, { label: 'Wallet' }]}
       sub="A public Polymarket proxy wallet on Polygon. DIINE shows the address and its public on-chain trading only; it never infers who controls a wallet."
       actions={<>
         <Button variant="secondary" icon="copy" onClick={async () => toast((await copy(a)) ? 'Address copied.' : 'Couldn’t copy. Select the address and copy it instead.')}>Copy address</Button>

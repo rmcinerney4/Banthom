@@ -1,19 +1,17 @@
 // DIINE opportunity detail: legs, depth, fees, net payoff, capital, lockup, risks and settlement compatibility.
 import React from 'react';
 import { Icon, Button, Badge, Panel, EmptyState, Banner, PageHeader, Skeleton, VenueBadge, KeyValue, InfoTip } from '../ui/core.jsx';
-import { usePolled, useRealNow, venueName, marketHref, compareHref, eventHref } from '../data/live.js';
+import { usePolled, useRealNow, venueName } from '../data/live.js';
 import { fmtAge, fmtInt, fmtCentsAuto, fmtDateShort, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
-import { useTitle, usePageCrumbs } from '../terminal/kit.jsx';
-import { DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ClassBadge, CLASS_HELP, ConfidenceBadge, ResearchNote } from './common.jsx';
+import { DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ClassBadge, CLASS_HELP, ConfidenceBadge, ResearchNote, useDiineTitle, bMarket, bCompare, bEvent } from './common.jsx';
 
 const KIND = { pair: 'Kalshi–Polymarket pair', basket: 'Outcome set on one venue', lag: 'Cross-venue lag', signal: 'Related signal' };
 
 export function DiineOpportunity({ id }) {
   const { data: o, error, loading, retry } = usePolled(DAPI.opportunity(id), 60000, { keep: true });
   const now = useRealNow();
-  useTitle(`DIINE · ${o ? o.title : 'Opportunity'}`);
-  usePageCrumbs([{ label: 'DIINE', href: diineHref.home }, { label: 'Opportunities', href: diineHref.opportunities }, { label: 'Detail' }]);
-  const crumbs = [{ label: 'DIINE', href: diineHref.home }, { label: 'Opportunities', href: diineHref.opportunities }, { label: 'Detail' }];
+  useDiineTitle(`${o ? o.title : 'Opportunity'}`);
+  const crumbs = [{ label: 'Unusual activity', href: diineHref.home }, { label: 'Opportunities', href: diineHref.opportunities }, { label: 'Detail' }];
   if (!o) {
     return (
       <div className="page-stack diine">
@@ -34,7 +32,7 @@ export function DiineOpportunity({ id }) {
     <div className="page-stack diine">
       <PageHeader title={o.title} crumbs={crumbs}
         meta={<><ClassBadge cls={o.class} label={o.classLabel} /><Badge tone="muted">{KIND[o.kind]}</Badge>{o.venues.map((v) => <VenueBadge key={v} venue={v} full />)}<Badge tone={age > 5 * 60e3 ? 'warning' : 'muted'} icon="clock">Checked {fmtAge(age)} ago</Badge></>}
-        actions={o.pairId ? <Button variant="secondary" href={compareHref(o.pairId)} iconRight="arrow-right">Compare the pair</Button> : o.eventId ? <Button variant="secondary" href={eventHref(o.eventId.split(':')[0], o.eventId.split(':').slice(1).join(':'))} iconRight="arrow-right">Event page</Button> : null} />
+        actions={o.pairId ? <Button variant="secondary" href={bCompare(o.pairId)} iconRight="arrow-right">Compare the pair</Button> : o.eventId ? <Button variant="secondary" href={bEvent(o.eventId.split(':')[0], o.eventId.split(':').slice(1).join(':'))} iconRight="arrow-right">Event page</Button> : null} />
       <Banner tone={o.class === 'executable' ? 'info' : 'warning'} icon="shield" title={o.class === 'executable' ? 'Modeled, not guaranteed.' : 'Not a confirmed arbitrage.'}>
         {CLASS_HELP[o.class]} Prices were read {fmtTimeSec(o.evaluatedAt)} and may already have moved. Banthom never places orders.
       </Banner>
@@ -65,7 +63,7 @@ export function DiineOpportunity({ id }) {
             {o.markets.map((m) => (
               <li key={m.id} className="d-rel-item">
                 <VenueBadge venue={m.venue} />
-                <a href={marketHref(m.id)}>{m.multi ? `${m.eventTitle}: ${m.label}` : m.eventTitle || m.label}</a>
+                <a href={bMarket(m.id)}>{m.multi ? `${m.eventTitle}: ${m.label}` : m.eventTitle || m.label}</a>
                 <span className="num">{fmtCentsAuto(m.bid)} / {fmtCentsAuto(m.ask)}</span>
                 <span className="muted small">closes {m.closes ? fmtDateShort(m.closes) : DASH}</span>
                 <a className="small" href={diineHref.market(m.id)}>DIINE</a>

@@ -7,7 +7,7 @@ import { useFocusTrap, go } from '../lib/hooks.js';
 import { cx, fmtTimeSec, fmtTime, fmtDateShort, fmtCentsAuto, fmtInt, isNum } from '../lib/format.js';
 import { LIVE, LIVE_LIST, LIVE_VENUES, VENUE_KEYS, venueName, venueRecent, useStatus, useRealNow, liveFreshness, usePolled, API2, marketHref, eventHref, slugOf, CATEGORY_ICON, NAV_CATEGORIES } from '../data/live.js';
 import { Fresh, rowName } from './kit.jsx';
-import { DIINE_ON } from '../diine/common.jsx';
+import { DIINE_ON, diineLink, DiineMark } from '../diine/common.jsx';
 
 const { useState, useRef, useMemo, useEffect } = React;
 
@@ -16,7 +16,6 @@ export const NAV_MAIN = [
   { id: 'dashboard', label: 'Overview', icon: 'layout-dashboard', href: '#app-dashboard' },
   { id: 'markets', label: 'Markets', icon: 'list-filter', href: '#app-markets' },
   ...(BOTH ? [{ id: 'compare', label: 'Compare', icon: 'git-compare-arrows', href: '#app-compare' }] : []),
-  ...(DIINE_ON ? [{ id: 'diine', label: 'DIINE', icon: 'radar', href: '#app-diine' }] : []),
   { id: 'sports', label: 'Sports', icon: 'trophy', href: '#app-sports' },
   { id: 'watchlists', label: 'Watchlists', icon: 'star', href: '#app-watchlists' },
   { id: 'alerts', label: 'Alerts', icon: 'bell', href: '#app-alerts' },
@@ -167,6 +166,11 @@ export function Topbar({ crumbs, mode, onMenu, onSearch }) {
         <Kbd>⌘K</Kbd>
       </button>
       <div className="topbar-right">
+        {DIINE_ON && (
+          <a href={diineLink()} className="btn btn-secondary btn-sm topbar-diine" aria-label="DIINE: unusual activity and opportunities">
+            <DiineMark size={18} /><span>DIINE</span>
+          </a>
+        )}
         {LIVE && <FeedStatusPill />}
         <AlertsBell />
         <MenuButton label="Account menu" icon="user-round" variant="ghost" size="md" align="end" items={[
@@ -229,10 +233,10 @@ export function MoreSheet({ open, onClose, active }) {
 
 // ---------------------------------------------------------------- Command palette (Ctrl/Cmd K or /)
 const PAGES = [
-  ...NAV_MAIN.map((n) => ({ label: n.id === 'diine' ? 'DIINE anomaly scanner' : n.label, href: n.href, icon: n.icon })),
+  ...NAV_MAIN.map((n) => ({ label: n.label, href: n.href, icon: n.icon })),
   ...(DIINE_ON ? [
-    { label: 'DIINE opportunity scanner', href: '#app-diine-opportunities', icon: 'scale' },
-    { label: 'DIINE model and validation', href: '#app-diine-model', icon: 'microscope' },
+    { label: 'DIINE: unusual activity', href: diineLink('#anomalies'), icon: 'radar' },
+    { label: 'DIINE: opportunities', href: diineLink('#opportunities'), icon: 'scale' },
   ] : []),
   ...NAV_FOOT.map((n) => ({ label: n.label, href: n.href, icon: n.icon })),
 ];
@@ -298,7 +302,7 @@ export function CommandPalette({ open, onClose, onView }) {
   const choose = (it) => {
     onClose();
     if (it.view && onView) onView(it.view);
-    setTimeout(() => go(it.href.slice(1)), 10);
+    setTimeout(() => (it.href.startsWith('#') ? go(it.href.slice(1)) : window.location.assign(it.href)), 10);
   };
   const onKey = (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(flat.length - 1, s + 1)); }
