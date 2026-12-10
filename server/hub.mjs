@@ -375,3 +375,8 @@ export function reviewQueue(reviews) {
   return { status: venueStatus(), pairStatus: matcher ? matcher.status() : null, pairs: out };
 }
 export const rawPair = (id) => (matcher && matcher.get(id)) || null;
+
+// ---------------------------------------------------------------- For DIINE (server/diine/engine.mjs)
+export const enabledVenues = () => enabled();
+export const snapshotOf = (k) => snap(k);
+export const pairRowOf = (p) => pairRow(p);

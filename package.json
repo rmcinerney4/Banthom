@@ -10,7 +10,7 @@
     "build:dev": "node build/build.mjs",
     "start": "node --max-old-space-size=640 server.mjs",
     "icons": "node build/gen-icons.cjs",
-    "test": "node test/matcher.test.mjs"
+    "test": "node test/matcher.test.mjs && node --test test/diine-model.test.mjs test/diine-integration.test.mjs"
   },
   "dependencies": {
     "esbuild": "^0.28.2"

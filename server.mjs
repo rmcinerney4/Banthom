@@ -8,6 +8,8 @@ import * as polymarket from './server/polymarket.mjs';
 import * as hub from './server/hub.mjs';
 import { createMatcher } from './server/matcher.mjs';
 import * as reviews from './server/reviews.mjs';
+import * as diine from './server/diine/engine.mjs';
+import { explainWithLLM, llmConfigured } from './server/diine/explain.mjs';
 import crypto from 'node:crypto';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -26,6 +28,8 @@ const matcher = VENUES.kalshi.enabled && VENUES.polymarket.enabled
   : null;
 reviews.load();
 hub.init(VENUES, matcher);
+diine.init(hub, VENUES, matcher);
+config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured() };
 
 // ---- Page: the built app wrapped in a full document, with the runtime config injected.
 let fragment;
@@ -163,15 +167,67 @@ async function reviewRoute(req, res, p) {
   return json(req, res, 404, { error: 'Not found.' });
 }
 
+// ---- Simple per-IP rate limit for routes that fetch from the venues on demand.
+const buckets = new Map();
+function limited(req, name, perMinute) {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const key = `${name}|${ip}`;
+  const now = Date.now();
+  const b = buckets.get(key) || { tokens: perMinute, at: now };
+  b.tokens = Math.min(perMinute, b.tokens + ((now - b.at) / 60e3) * perMinute);
+  b.at = now;
+  if (b.tokens < 1) { buckets.set(key, b); return true; }
+  b.tokens -= 1;
+  buckets.set(key, b);
+  if (buckets.size > 10000) buckets.clear();
+  return false;
+}
+
+// ---- DIINE: prediction-market intelligence (anomaly scanner and opportunity engine)
+async function diineRoute(req, res, p, url) {
+  if (!diine.CONFIG.enabled) return json(req, res, 503, { error: 'DIINE is switched off on this server.' });
+  if (p === '/api/diine/status') return json(req, res, 200, diine.status());
+  if (p === '/api/diine/signals') return json(req, res, 200, diine.signals(url.searchParams));
+  if (p === '/api/diine/opportunities') return json(req, res, 200, diine.opportunities(url.searchParams));
+  if (p === '/api/diine/validation') return json(req, res, 200, diine.validation());
+  let m = p.match(/^\/api\/diine\/opportunities\/([a-f0-9]{14})$/);
+  if (m) { const o = diine.opportunity(m[1]); return o ? json(req, res, 200, o) : json(req, res, 404, { error: 'This opportunity is no longer current. Opportunities are re-checked every scan.' }); }
+  m = p.match(/^\/api\/diine\/(markets|explain)\/(kalshi|polymarket)\/([^/]+)$/);
+  if (m) {
+    const venue = VENUES[m[2]];
+    if (!venue.enabled) return json(req, res, 503, { error: `${venue.name} data is switched off.` });
+    let id = '';
+    try { id = decodeURIComponent(m[3]); } catch { /* invalid escape */ }
+    if (!venue.id.test(id)) return json(req, res, 400, { error: 'Invalid market id.' });
+    if (m[1] === 'explain') {
+      if (req.method !== 'POST') return json(req, res, 405, { error: 'Use POST.' });
+      if (limited(req, 'explain', 4)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
+      try { return json(req, res, 200, await explainWithLLM(await diine.market(m[2], id))); } catch (err) { return json(req, res, err.status || 502, { error: err.message }); }
+    }
+    if (limited(req, 'diine-market', 20)) return json(req, res, 429, { error: 'Too many analyses requested. Try again in a minute.' });
+    try { return json(req, res, 200, await diine.market(m[2], id, { refresh: url.searchParams.get('refresh') === '1' })); } catch (err) { return venueError(req, res, venue, err, `diine ${id}`); }
+  }
+  m = p.match(/^\/api\/diine\/wallets\/(0x[0-9a-fA-F]{40})$/);
+  if (m) {
+    if (!VENUES.polymarket.enabled) return json(req, res, 503, { error: 'Polymarket data is switched off.' });
+    if (limited(req, 'diine-wallet', 20)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
+    try { return json(req, res, 200, { ...(await polymarket.walletPage(m[1])), ...diine.walletInfo(m[1]) }); } catch (err) { return venueError(req, res, VENUES.polymarket, err, `wallet ${m[1]}`); }
+  }
+  return json(req, res, 404, { error: 'Not found.' });
+}
+
 async function route(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   if (p.startsWith('/api/review/') && (req.method === 'GET' || req.method === 'POST')) return reviewRoute(req, res, p);
+  if (p.startsWith('/api/diine/explain/') && req.method === 'POST') return diineRoute(req, res, p, url);
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return send(req, res, 405, 'Method not allowed', 'text/plain; charset=utf-8', { allow: 'GET, HEAD' });
   }
   if (p === '/healthz') return send(req, res, 200, 'ok', 'text/plain; charset=utf-8', { 'cache-control': 'no-store' });
   if (p === '/api/config') return json(req, res, 200, config);
+  if (p === '/diine' || p === '/diine/') { res.writeHead(302, { ...BASE_HEADERS, location: '/#app-diine' }); return res.end(); }
+  if (p.startsWith('/api/diine/')) return diineRoute(req, res, p, url);
 
   // ---- Cross-venue API
   if (p === '/api/status') return json(req, res, 200, { venues: hub.venueStatus(), pairs: matcher ? matcher.status() : null });
@@ -234,6 +290,7 @@ server.listen(PORT, () => {
   console.log(`Banthom listening on :${PORT} · data sources ${JSON.stringify(config.dataSources)}`);
   for (const v of Object.values(VENUES)) if (v.enabled) v.mod.start();
   if (matcher) matcher.start();
+  diine.start();
 });
 
 for (const sig of ['SIGTERM', 'SIGINT']) {

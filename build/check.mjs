@@ -1,5 +1,6 @@
 // Renders routes in Chromium at several widths, reports console errors and horizontal overflow,
-// and saves screenshots. Usage: node build/check.mjs [--full] [--out DIR] w1,w2 route1 route2 ...
+// and saves screenshots. Usage: node build/check.mjs [--full] [--out DIR] [--base URL] w1,w2 route1 route2 ...
+// With --base (for example http://localhost:4100/) the routes load from a running Banthom server, so pages show live data.
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +12,9 @@ const args = process.argv.slice(2);
 const full = args.includes('--full');
 const outIdx = args.indexOf('--out');
 const OUT = outIdx >= 0 ? args[outIdx + 1] : '/tmp/claude-0/-home-claude/a5d686c4-6bad-5a33-be5b-134cd4c6254c/scratchpad/shots';
-const rest = args.filter((a, i) => !a.startsWith('--') && (outIdx < 0 || (i !== outIdx + 1)));
+const baseIdx = args.indexOf('--base');
+const BASE = baseIdx >= 0 ? args[baseIdx + 1] : null;
+const rest = args.filter((a, i) => !a.startsWith('--') && (outIdx < 0 || i !== outIdx + 1) && (baseIdx < 0 || i !== baseIdx + 1));
 const widths = (rest[0] || '1440').split(',').map(Number);
 const routes = rest.slice(1).length ? rest.slice(1) : ['home'];
 fs.mkdirSync(OUT, { recursive: true });
@@ -31,12 +34,12 @@ for (const w of widths) {
   pg.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
   await pg.route('https://cdnjs.cloudflare.com/**', (r) => r.request().url().includes('/react/') ? r.fulfill({ body: shim, contentType: 'text/javascript' }) : r.fulfill({ body: '/* react-dom provided by shim */', contentType: 'text/javascript' }));
   await pg.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ body: '', contentType: 'text/css' }));
-  await pg.goto('file://' + path.join(ROOT, 'dist/test.html') + '#' + routes[0]);
-  await pg.waitForTimeout(400);
+  await pg.goto((BASE || 'file://' + path.join(ROOT, 'dist/test.html')) + '#' + routes[0]);
+  await pg.waitForTimeout(BASE ? 1500 : 400);
   for (const route of routes) {
     errors.length = 0;
     await pg.evaluate((h) => { location.hash = h; }, route);
-    await pg.waitForTimeout(350);
+    await pg.waitForTimeout(BASE ? 2500 : 350);
     const info = await pg.evaluate(() => {
       const de = document.documentElement;
       const wide = [];

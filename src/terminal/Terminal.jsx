@@ -15,6 +15,11 @@ import { Watchlists } from './Watchlists.jsx';
 import { Settings, Help, TerminalNotFound } from './Misc.jsx';
 import { MarketPage, LiveOff } from './Live.jsx';
 import { Review } from './Review.jsx';
+import { DiineHome, DiineOff } from '../diine/DiineHome.jsx';
+import { DiineMarket } from '../diine/DiineMarket.jsx';
+import { DiineWallet } from '../diine/DiineWallet.jsx';
+import { DiineOpportunity } from '../diine/DiineOpportunity.jsx';
+import { DIINE_ON } from '../diine/common.jsx';
 import { LIVE, LIVE_VENUES, venueName, slugOf, CATEGORY_ICON } from '../data/live.js';
 
 const { useState, useEffect, useLayoutEffect } = React;
@@ -41,6 +46,15 @@ export function parseApp(hash) {
     if (h === v.route) return { page: 'markets', nav: `v-${v.id}`, venue: v.id };
     if (h.startsWith(`${v.route}-`)) return { page: 'market', nav: 'markets', venue: v.id, id: h.slice(v.route.length + 1) };
   }
+  if (h === 'diine') return { page: 'diine', nav: 'diine', view: 'anomalies' };
+  if (h === 'diine-opportunities') return { page: 'diine', nav: 'diine', view: 'opportunities' };
+  if (h === 'diine-model') return { page: 'diine', nav: 'diine', view: 'model' };
+  let d = h.match(/^diine-m-(kalshi|polymarket)-(.+)$/);
+  if (d) return { page: 'diine-market', nav: 'diine', venue: d[1], id: d[2] };
+  d = h.match(/^diine-w-(0x[0-9a-fA-F]{40})$/);
+  if (d) return { page: 'diine-wallet', nav: 'diine', id: d[1].toLowerCase() };
+  d = h.match(/^diine-o-([0-9a-f]{14})$/);
+  if (d) return { page: 'diine-opportunity', nav: 'diine', id: d[1] };
   if (h === 'compare') return { page: 'compare', nav: 'compare' };
   if (h.startsWith('compare-')) return { page: 'compare-detail', nav: 'compare', id: h.slice(8) };
   if (h === 'watchlists') return { page: 'watchlists', nav: 'watchlists' };
@@ -64,6 +78,10 @@ function crumbsFor(r) {
       return r.category ? [{ label: 'Markets', href: '#app-markets' }, { label: CATEGORY_BY_SLUG[r.category] || r.category }] : [{ label: 'Markets' }];
     case 'market': return [{ label: 'Markets', href: '#app-markets' }, { label: `${venueName(r.venue)} market` }];
     case 'event': return [{ label: 'Markets', href: '#app-markets' }, { label: `${venueName(r.venue)} event` }];
+    case 'diine': return [{ label: 'DIINE' }];
+    case 'diine-market': return [{ label: 'DIINE', href: '#app-diine' }, { label: 'Market analysis' }];
+    case 'diine-wallet': return [{ label: 'DIINE', href: '#app-diine' }, { label: 'Wallet' }];
+    case 'diine-opportunity': return [{ label: 'DIINE', href: '#app-diine' }, { label: 'Opportunity' }];
     case 'compare': return [{ label: 'Compare' }];
     case 'compare-detail': return [{ label: 'Compare', href: '#app-compare' }, { label: 'Pair' }];
     case 'watchlists': return [{ label: 'Watchlists' }];
@@ -114,6 +132,10 @@ export function Terminal({ hash }) {
       case 'markets': page = <Explorer category={route.category} venue={route.venue} viewRequest={viewReq} />; break;
       case 'market': page = LIVE_VENUES[route.venue].enabled ? <MarketPage key={`${route.venue}-${route.id}`} venue={route.venue} ticker={route.id} /> : <LiveOff name={venueName(route.venue)} />; break;
       case 'event': page = LIVE_VENUES[route.venue].enabled ? <EventPage key={`${route.venue}-${route.id}`} venue={route.venue} id={route.id} /> : <LiveOff name={venueName(route.venue)} />; break;
+      case 'diine': page = DIINE_ON ? <DiineHome view={route.view} /> : <DiineOff />; break;
+      case 'diine-market': page = !DIINE_ON ? <DiineOff /> : LIVE_VENUES[route.venue].enabled ? <DiineMarket key={`${route.venue}-${route.id}`} venue={route.venue} id={route.id} /> : <LiveOff name={venueName(route.venue)} />; break;
+      case 'diine-wallet': page = !DIINE_ON ? <DiineOff /> : LIVE_VENUES.polymarket.enabled ? <DiineWallet key={route.id} address={route.id} /> : <LiveOff name="Polymarket" />; break;
+      case 'diine-opportunity': page = DIINE_ON ? <DiineOpportunity key={route.id} id={route.id} /> : <DiineOff />; break;
       case 'compare': page = <CompareList />; break;
       case 'compare-detail': page = <CompareDetail key={route.id} id={route.id} />; break;
       case 'watchlists': page = <Watchlists listId={route.id} />; break;

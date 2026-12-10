@@ -57,11 +57,26 @@ own resolution text.
   separate venue with its own approved-member API and is not connected.
 - `POLYMARKET_ENABLED=false` turns it off. API: `/api/polymarket/…` with the same routes as Kalshi.
 
+## DIINE (anomalies and opportunities)
+
+`#app-diine` (or `/diine`) is the DIINE research section: an anomaly scanner that scores Kalshi and
+Polymarket markets 0–100 on unusual trading (trade size, volume, repricing, wallet behaviour,
+one-sided flow, late trading, book imbalance) and an opportunity engine that checks cross-venue pairs
+and outcome sets after fees and order-book depth. It runs on the same public, keyless venue APIs,
+through its own slow request lanes. Wallets are shown only as public Polygon addresses.
+
+- Code: `server/diine/` (model, opportunity maths, engine, optional AI summary) and `src/diine/`.
+- Detection history is saved next to `REVIEWS_FILE` (on the Railway volume in production).
+- `DIINE_ENABLED=false` switches it off; `ANTHROPIC_API_KEY` turns on optional AI summaries.
+- Full description, weights, validation status, sources and limits: `docs/diine.md`.
+- `npm test` runs the model tests and an end-to-end test against `test/fixtures/mock-venues.mjs`.
+
 ## Memory
 
 Both collectors update their snapshot in place and keep only the fields the pages need. A local
 test at production scale (160,000 Kalshi and 200,000 Polymarket markets, both refreshing, lists
-being queried) peaked at about 400 MB RSS. `npm start` lets Node's heap grow to 640 MB, which fits
+being queried) peaked at about 400 MB RSS. DIINE keeps bounded state on top: compact digests of its
+last 60 market analyses, at most 8 cached trade lists per venue, 30 days of detections. `npm start` lets Node's heap grow to 640 MB, which fits
 Railway's 1 GB per-service limit; raise both together if the venues grow a lot. Each collector
 logs heap and RSS after every pass.
 

@@ -8,6 +8,7 @@ import { useTitle, SortHeader, rowKeyNav } from './kit.jsx';
 import { LIVE_VENUES, usePolled, useRealNow, liveFreshness, midOf2, change24, API2, eventHref, marketHref, compareHref, venueName, slugOf, buildSeries, categoryCrumbs } from '../data/live.js';
 import { StarButton, WatchMenu, usePageCrumbs } from './kit.jsx';
 import { AlertEditor } from './Alerts.jsx';
+import { DIINE_ON } from '../diine/common.jsx';
 
 const { useState, useMemo, useEffect, useRef } = React;
 
@@ -262,6 +263,7 @@ export function MarketPage({ venue, ticker }) {
         <StarButton row={row} size="lg" />
         <WatchMenu row={row} />
         <Button variant="secondary" icon="bell-plus" onClick={() => setAlertOpen(true)}>Create alert</Button>
+        {DIINE_ON && <Button variant="secondary" icon="radar" href={`#app-diine-m-${venue}-${ticker}`}>Analyze in DIINE</Button>}
         <Button variant="secondary" icon="external-link" href={v.marketUrl(ev)} target="_blank" rel="noopener noreferrer">Open on {v.name}</Button>
       </>}>
       <p className="page-subline">

@@ -7,6 +7,7 @@ import { useFocusTrap, go } from '../lib/hooks.js';
 import { cx, fmtTimeSec, fmtTime, fmtDateShort, fmtCentsAuto, fmtInt, isNum } from '../lib/format.js';
 import { LIVE, LIVE_LIST, LIVE_VENUES, VENUE_KEYS, venueName, venueRecent, useStatus, useRealNow, liveFreshness, usePolled, API2, marketHref, eventHref, slugOf, CATEGORY_ICON, NAV_CATEGORIES } from '../data/live.js';
 import { Fresh, rowName } from './kit.jsx';
+import { DIINE_ON } from '../diine/common.jsx';
 
 const { useState, useRef, useMemo, useEffect } = React;
 
@@ -15,6 +16,7 @@ export const NAV_MAIN = [
   { id: 'dashboard', label: 'Overview', icon: 'layout-dashboard', href: '#app-dashboard' },
   { id: 'markets', label: 'Markets', icon: 'list-filter', href: '#app-markets' },
   ...(BOTH ? [{ id: 'compare', label: 'Compare', icon: 'git-compare-arrows', href: '#app-compare' }] : []),
+  ...(DIINE_ON ? [{ id: 'diine', label: 'DIINE', icon: 'radar', href: '#app-diine' }] : []),
   { id: 'sports', label: 'Sports', icon: 'trophy', href: '#app-sports' },
   { id: 'watchlists', label: 'Watchlists', icon: 'star', href: '#app-watchlists' },
   { id: 'alerts', label: 'Alerts', icon: 'bell', href: '#app-alerts' },
@@ -227,7 +229,11 @@ export function MoreSheet({ open, onClose, active }) {
 
 // ---------------------------------------------------------------- Command palette (Ctrl/Cmd K or /)
 const PAGES = [
-  ...NAV_MAIN.map((n) => ({ label: n.label, href: n.href, icon: n.icon })),
+  ...NAV_MAIN.map((n) => ({ label: n.id === 'diine' ? 'DIINE anomaly scanner' : n.label, href: n.href, icon: n.icon })),
+  ...(DIINE_ON ? [
+    { label: 'DIINE opportunity scanner', href: '#app-diine-opportunities', icon: 'scale' },
+    { label: 'DIINE model and validation', href: '#app-diine-model', icon: 'microscope' },
+  ] : []),
   ...NAV_FOOT.map((n) => ({ label: n.label, href: n.href, icon: n.icon })),
 ];
 const HELP = [
