@@ -167,7 +167,7 @@ export function Topbar({ crumbs, mode, onMenu, onSearch }) {
       </button>
       <div className="topbar-right">
         {DIINE_ON && (
-          <a href={diineLink()} className="btn btn-secondary btn-sm topbar-diine" aria-label="DIINE: unusual activity and opportunities">
+          <a href={diineLink()} className="btn btn-secondary btn-sm topbar-diine" aria-label="DIINE: findings and arbitrage">
             <DiineMark size={18} /><span>DIINE</span>
           </a>
         )}
@@ -235,8 +235,8 @@ export function MoreSheet({ open, onClose, active }) {
 const PAGES = [
   ...NAV_MAIN.map((n) => ({ label: n.label, href: n.href, icon: n.icon })),
   ...(DIINE_ON ? [
-    { label: 'DIINE: unusual activity', href: diineLink('#anomalies'), icon: 'radar' },
-    { label: 'DIINE: opportunities', href: diineLink('#opportunities'), icon: 'scale' },
+    { label: 'DIINE: findings', href: diineLink('#findings'), icon: 'radar' },
+    { label: 'DIINE: arbitrage', href: diineLink('#arbitrage'), icon: 'scale' },
   ] : []),
   ...NAV_FOOT.map((n) => ({ label: n.label, href: n.href, icon: n.icon })),
 ];

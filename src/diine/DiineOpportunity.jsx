@@ -5,13 +5,13 @@ import { usePolled, useRealNow, venueName } from '../data/live.js';
 import { fmtAge, fmtInt, fmtCentsAuto, fmtDateShort, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
 import { DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ClassBadge, CLASS_HELP, ConfidenceBadge, ResearchNote, useDiineTitle, bMarket, bCompare, bEvent } from './common.jsx';
 
-const KIND = { pair: 'Kalshi–Polymarket pair', basket: 'Outcome set on one venue', lag: 'Cross-venue lag', signal: 'Related signal' };
+const KIND = { pair: 'Kalshi–Polymarket pair', basket: 'Outcome set on one venue', lag: 'Cross-venue lag' };
 
 export function DiineOpportunity({ id }) {
   const { data: o, error, loading, retry } = usePolled(DAPI.opportunity(id), 60000, { keep: true });
   const now = useRealNow();
   useDiineTitle(`${o ? o.title : 'Opportunity'}`);
-  const crumbs = [{ label: 'Unusual activity', href: diineHref.home }, { label: 'Opportunities', href: diineHref.opportunities }, { label: 'Detail' }];
+  const crumbs = [{ label: 'Arbitrage', href: diineHref.arbitrage }, { label: 'Opportunity' }];
   if (!o) {
     return (
       <div className="page-stack diine">
@@ -33,9 +33,10 @@ export function DiineOpportunity({ id }) {
       <PageHeader title={o.title} crumbs={crumbs}
         meta={<><ClassBadge cls={o.class} label={o.classLabel} /><Badge tone="muted">{KIND[o.kind]}</Badge>{o.venues.map((v) => <VenueBadge key={v} venue={v} full />)}<Badge tone={age > 5 * 60e3 ? 'warning' : 'muted'} icon="clock">Checked {fmtAge(age)} ago</Badge></>}
         actions={o.pairId ? <Button variant="secondary" href={bCompare(o.pairId)} iconRight="arrow-right">Compare the pair</Button> : o.eventId ? <Button variant="secondary" href={bEvent(o.eventId.split(':')[0], o.eventId.split(':').slice(1).join(':'))} iconRight="arrow-right">Event page</Button> : null} />
-      <Banner tone={o.class === 'executable' ? 'info' : 'warning'} icon="shield" title={o.class === 'executable' ? 'Modeled, not guaranteed.' : 'Not a confirmed arbitrage.'}>
+      <Banner tone={o.class === 'arbitrage' ? 'info' : 'warning'} icon="shield" title={o.class === 'arbitrage' ? 'Modeled, not guaranteed.' : 'Not a confirmed arbitrage.'}>
         {CLASS_HELP[o.class]} Prices were read {fmtTimeSec(o.evaluatedAt)} and may already have moved. Banthom never places orders.
       </Banner>
+      {o.summary && <Panel title="Summary" level={2}><p className="f-summary">{o.summary}</p></Panel>}
       <div className="grid">
         <Panel className="s-5" title="Economics" level={2} sub={best ? `${best.name}, at the depth in the books when checked.` : 'No set of orders was profitable after fees at the time of the check.'}>
           <KeyValue items={[
@@ -46,7 +47,7 @@ export function DiineOpportunity({ id }) {
             ['Net after fees', <span className={cx(isNum(o.netUsd) && (o.netUsd > 0 ? 'pos' : 'neg'))}>{fmtUsd(o.netUsd, { cents: true })}</span>],
             ['Capital required', fmtUsd(o.capitalUsd, { cents: true })],
             ['Return on capital', fmtPct(o.returnPct, 2)],
-            ['Annualized', fmtPct(o.annualizedPct, 1), 'Return scaled to a year over the lockup. Meaningless for very short lockups and ignores the cost of moving money.'],
+            ['Annualized', <>{fmtPct(o.annualizedPct, 1)}{o.beatsRiskFree === false ? <span className="o-flag"> below Treasury bills</span> : o.beatsRiskFree ? <span className="muted"> above Treasury bills</span> : null}</>, 'Return scaled to a year over the lockup (at least one day), compared with 3-month Treasury bills: capital locked up here earns nothing else. Ignores the cost of moving money.'],
             ['Capital locked until', o.lockupDays != null ? `${fmtDays(o.lockupDays)} (latest close)` : DASH],
             ['Maximum loss', fmtUsd(o.maxLossUsd, { cents: true }), 'If the legs settle differently from what the model assumes (for example the two venues resolve the question differently), every leg can lose.'],
             ['Confidence', <ConfidenceBadge level={o.confidence} />],
@@ -73,19 +74,19 @@ export function DiineOpportunity({ id }) {
         </Panel>
         <Panel className="s-6" title="Risks and restrictions" level={2}>
           <ul className="d-bullets">{o.risks.map((r) => <li key={r}>{r}</li>)}</ul>
-          {o.linkedSignal && <p className="small">Surfaced because DIINE flagged unusual activity on <a href={diineHref.market(o.linkedSignal)}>a related market</a>.</p>}
         </Panel>
         {d.strategies && d.strategies.length > 1 && (
           <Panel className="s-12" title="Strategies checked" level={2}>
             <div className="table-scroll">
               <table className="table table-compact">
                 <caption className="sr-only">Every strategy DIINE checked for this opportunity</caption>
-                <thead><tr><th scope="col">Strategy</th><th scope="col" className="num">Top-of-book cost<InfoTip text="The best price of every leg added up, before fees and depth." label="Top-of-book cost" pos="bottom" /></th><th scope="col" className="num">Sets</th><th scope="col" className="num">Fees</th><th scope="col" className="num">Net</th></tr></thead>
+                <thead><tr><th scope="col">Strategy</th><th scope="col" className="num">Top-of-book cost<InfoTip text="The best price of every leg added up, before fees and depth." label="Top-of-book cost" pos="bottom" /></th><th scope="col" className="num">With fees<InfoTip text="The same set with each leg’s taker fee per unit added, before per-order rounding." label="With fees" pos="bottom" /></th><th scope="col" className="num">Sets</th><th scope="col" className="num">Fees</th><th scope="col" className="num">Net</th></tr></thead>
                 <tbody>
                   {d.strategies.map((s) => (
                     <tr key={s.name}>
                       <td>{s.name}</td>
                       <td className="num">{isNum(s.topCostCents) ? fmtCentsAuto(s.topCostCents) : DASH}</td>
+                      <td className="num">{isNum(s.allInCents) ? fmtCentsAuto(s.allInCents) : DASH}</td>
                       <td className="num">{s.sets ? fmtInt(s.sets) : '0'}</td>
                       <td className="num">{s.sets ? fmtUsd(s.feesUsd, { cents: true }) : DASH}</td>
                       <td className={cx('num', isNum(s.netUsd) && (s.netUsd > 0 ? 'pos' : 'neg'))}>{s.sets ? fmtUsd(s.netUsd, { cents: true }) : <span className="muted">{s.reason || 'Not profitable'}</span>}</td>

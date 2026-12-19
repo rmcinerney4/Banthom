@@ -112,7 +112,7 @@ function buildAreas(points, x, y, base, step) {
 
 // ---- Price chart: crosshair + tooltip, gaps never interpolated, keyboard inspection, table twin.
 export function PriceChart({
-  series, from, to, height = 320, markers = [], gaps = [], yFormat = (v) => fmtCents(v, 1), fullScale, domain,
+  series, from, to, height = 320, markers = [], gaps = [], bands = [], yFormat = (v) => fmtCents(v, 1), fullScale, domain,
   step, compact, sampling, priceType = 'Yes midpoint', source, summary, zeroLine, view = 'chart', showEndLabels = true,
   markerLabel, ariaLabel = 'Price chart',
 }) {
@@ -230,6 +230,17 @@ export function PriceChart({
                 <g key={i}>
                   <rect x={xa} y={m.t} width={Math.max(2, xb - xa)} height={plotB - m.t} className="chart-gap" />
                   {xb - xa > 46 && <text x={(xa + xb) / 2} y={m.t + 12} className="chart-gap-label" textAnchor="middle">No data</text>}
+                </g>
+              );
+            })}
+            {bands.map((b, i) => {
+              const xa = Math.max(m.l, x(b.from));
+              const xb = Math.min(W - m.r, x(b.to));
+              if (xb - xa < 1) return null;
+              return (
+                <g key={`b${i}`} className={cx('chart-band', b.tone && `chart-band-${b.tone}`)}>
+                  <rect x={xa} y={m.t} width={Math.max(2, xb - xa)} height={plotB - m.t} />
+                  {b.label && xb - xa > 60 && <text x={xa + 6} y={m.t + 12 + (i % 2) * 12}>{b.label}</text>}
                 </g>
               );
             })}

@@ -43,6 +43,13 @@ export function robustZ(sample, x, floor = 0.1) {
   const scale = Math.max(1.4826 * mad(sample, med), floor);
   return (x - med) / scale;
 }
+// The same, with the sample's median and spread computed once for many values (same results as robustZ).
+export function robustZer(sample, floor = 0.1) {
+  if (sample.length < 3) return () => null;
+  const med = median(sample);
+  const scale = Math.max(1.4826 * mad(sample, med), floor);
+  return (x) => (x - med) / scale;
+}
 
 // ---------------------------------------------------------------- Weights
 // Initial, hand-set weights (sum 1). They are a documented starting point, not fitted values:
@@ -98,8 +105,8 @@ export function windows(trades, now, recentMs = DAY) {
 // Large trades in the recent window, with each one's robust z-score of log cash size.
 export function largeTrades(trades, now, { recentMs = DAY, minUsd = 250, zMin = 2 } = {}) {
   const { recent, base } = windows(trades, now, recentMs);
-  const sample = (base.length >= 20 ? base : trades).filter((t) => t.usd > 0).map((t) => Math.log(t.usd));
-  return recent.filter((t) => t.usd >= minUsd).map((t) => ({ ...t, z: robustZ(sample, Math.log(t.usd), 0.25) }))
+  const zOf = robustZer((base.length >= 20 ? base : trades).filter((t) => t.usd > 0).map((t) => Math.log(t.usd)), 0.25);
+  return recent.filter((t) => t.usd >= minUsd).map((t) => ({ ...t, z: zOf(Math.log(t.usd)) }))
     .filter((t) => t.z != null && t.z >= zMin).sort((a, b) => b.usd - a.usd);
 }
 
@@ -355,11 +362,11 @@ export function preRepricingFactor(trades, points, { now, minUsd = 250, horizonM
   if (!points || points.length < 24) return unavailable('preRepricing', 'Not enough price history to see what followed each trade.');
   const { sigma } = hourlySigma(points, now, 0);
   if (sigma == null) return factor('preRepricing', { available: true, strength: 0, quality: 0.2, value: null, note: 'Too little history to measure volatility.', evidence: [], retrospective: true });
-  const sample = trades.filter((t) => t.usd > 0).map((t) => Math.log(t.usd));
+  const zOf = robustZer(trades.filter((t) => t.usd > 0).map((t) => Math.log(t.usd)), 0.25);
   const judged = [];
   for (const t of trades) {
     if (t.usd < minUsd || now - t.t < minAgeMs) continue;
-    const z = robustZ(sample, Math.log(t.usd), 0.25);
+    const z = zOf(Math.log(t.usd));
     if (z == null || z < 2) continue;
     const p0 = priceAt(points, t.t);
     const end = Math.min(now, t.t + horizonMs);

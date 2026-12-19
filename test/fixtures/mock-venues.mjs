@@ -1,10 +1,16 @@
 // Test fixture: a stand-in for the Kalshi and Polymarket public APIs, used by the integration tests and
 // browser checks (never by the production server). All data is synthetic and generated at start-up,
 // relative to the current time, with a few planted scenarios:
-// - Polymarket 501: a fresh wallet buys $40,000 of Yes five hours ago and the price jumps 30¢ → 55¢.
-// - Kalshi KXTXSEN-26-R: a volume spike and one very large Yes trade three hours ago.
+// - Polymarket 501: a wallet first seen two days ago buys $40,000 of Yes at 30¢ twelve hours ago; seven
+//   hours later the price jumps 30¢ → 55¢ (positioned ahead of a repricing).
+// - Kalshi KXTXSEN-26-R: one order of 40,000 Yes contracts at 34¢ fourteen hours ago, then the price
+//   jumps 34¢ → 48¢ and a burst of buying follows the jump.
+// - Polymarket 1001: decided. The price jumped 40¢ → 98.5¢ twelve hours ago and dozens of wallets have
+//   been buying Yes at 97–99¢ since (the pattern model 0.1 flagged as unusual).
 // - Bitcoin above $100,000 on Dec 31: Kalshi's Yes ask (40¢) plus Polymarket's No (54¢) costs 94¢.
 // - Polymarket event 9300 (best AI model): Yes bids across three outcomes sum to 104¢.
+// - Resolved markets for the backtest: Kalshi KXCPI-26NOV-T3 (resolved Yes, positioned ahead of a jump)
+//   and Polymarket 1101 (resolved No, decided a day before close and then bought at 97–99¢).
 // Usage: node test/fixtures/mock-venues.mjs [kalshiPort=4999] [polymarketPort=4998]
 import http from 'node:http';
 
@@ -55,7 +61,7 @@ function kCandles(ticker) {
   const out = [];
   for (let h = 7 * 24; h >= 0; h--) {
     const t = Math.floor((NOW - h * H) / H) * H;
-    let mid = { 'KXFED-26DEC-CUT25': 62, 'KXFED-26DEC-HOLD': 36, 'KXTXSEN-26-R': h <= 4 ? 48 : 34, 'KXBTCMAXY-26DEC31-T100000': 39, 'KXNBA-26DEC10LALBOS-LAL': 55 }[ticker] ?? 50;
+    let mid = { 'KXFED-26DEC-CUT25': 62, 'KXFED-26DEC-HOLD': 36, 'KXTXSEN-26-R': h <= 3 ? 48 : 34, 'KXBTCMAXY-26DEC31-T100000': 39, 'KXNBA-26DEC10LALBOS-LAL': 55 }[ticker] ?? 50;
     mid += ((h % 3) - 1) * 0.4;
     const vol = ticker === 'KXTXSEN-26-R' ? (h <= 24 ? 9000 : 900) : 400 + (h % 5) * 20;
     out.push({ end_period_ts: Math.floor(t / 1000), yes_bid: { close_dollars: d4(mid - 1) }, yes_ask: { close_dollars: d4(mid + 1) }, price: { close_dollars: d4(mid) }, volume_fp: `${vol}.00` });
@@ -63,20 +69,39 @@ function kCandles(ticker) {
   return out;
 }
 const kTrades = new Map();
+const TX_JUMP = NOW - 4 * H; // KXTXSEN reprices 34¢ → 48¢ here
 for (const m of kMarkets.values()) {
   const list = [];
   for (let i = 0; i < 300; i++) {
     const t = NOW - rnd() * 7 * D;
-    const yes = Math.round(Number(m.yes_bid_dollars) * 100 + rnd() * 2);
+    const level = m.ticker === 'KXTXSEN-26-R' && t < TX_JUMP ? 33 : Number(m.yes_bid_dollars) * 100;
+    const yes = Math.round(level + rnd() * 2);
     list.push({ trade_id: `${m.ticker}-${i}`, ticker: m.ticker, count_fp: `${(20 + Math.floor(rnd() * 180))}.00`, yes_price_dollars: d4(yes), no_price_dollars: d4(100 - yes), taker_outcome_side: rnd() < 0.5 ? 'yes' : 'no', taker_book_side: 'ask', created_time: iso(t), is_block_trade: false });
   }
   if (m.ticker === 'KXTXSEN-26-R') {
-    list.push({ trade_id: 'KXTXSEN-big', ticker: m.ticker, count_fp: '40000.00', yes_price_dollars: '0.4100', no_price_dollars: '0.5900', taker_outcome_side: 'yes', taker_book_side: 'ask', created_time: iso(NOW - 3 * H), is_block_trade: false });
-    for (let i = 0; i < 40; i++) list.push({ trade_id: `KXTXSEN-burst-${i}`, ticker: m.ticker, count_fp: '900.00', yes_price_dollars: d4(42 + i * 0.15), no_price_dollars: d4(58 - i * 0.15), taker_outcome_side: 'yes', taker_book_side: 'ask', created_time: iso(NOW - (2.9 - i * 0.06) * H), is_block_trade: false });
+    // One order sweeping three price levels (same timestamp), ten hours before the jump.
+    for (const [j, [n, p]] of [[16000, 34], [14000, 34.5], [10000, 35]].entries()) list.push({ trade_id: `KXTXSEN-big-${j}`, ticker: m.ticker, count_fp: `${n}.00`, yes_price_dollars: d4(p), no_price_dollars: d4(100 - p), taker_outcome_side: 'yes', taker_book_side: 'ask', created_time: iso(NOW - 14 * H), is_block_trade: false });
+    for (let i = 0; i < 40; i++) list.push({ trade_id: `KXTXSEN-burst-${i}`, ticker: m.ticker, count_fp: '900.00', yes_price_dollars: d4(44 + i * 0.1), no_price_dollars: d4(56 - i * 0.1), taker_outcome_side: 'yes', taker_book_side: 'ask', created_time: iso(TX_JUMP + (0.2 + i * 0.07) * H), is_block_trade: false });
   }
   list.sort((a, b) => Date.parse(b.created_time) - Date.parse(a.created_time));
   kTrades.set(m.ticker, list);
 }
+// A settled Kalshi market for the backtest: resolved Yes, positioned ahead of a jump three days before close.
+const K_CLOSE = NOW - 2 * D;
+const K_JUMP = K_CLOSE - 3 * D;
+const kSettled = {
+  ticker: 'KXCPI-26NOV-T3', event_ticker: 'KXCPI-26NOV', status: 'settled', result: 'yes', market_type: 'binary', yes_sub_title: 'Above 3.0%', title: 'CPI in November 2026?',
+  close_time: iso(K_CLOSE), expected_expiration_time: iso(K_CLOSE), volume_fp: '90000.00', open_time: iso(NOW - 40 * D),
+};
+const kSettledTrades = [];
+for (let i = 0; i < 600; i++) {
+  const t = K_CLOSE - rnd() * 12 * D;
+  const lvl = t < K_JUMP ? 30 : t < K_CLOSE - D ? 70 : 95;
+  const yes = Math.round(lvl + rnd() * 2);
+  kSettledTrades.push({ trade_id: `KXCPI-${i}`, ticker: kSettled.ticker, count_fp: `${20 + Math.floor(rnd() * 180)}.00`, yes_price_dollars: d4(yes), no_price_dollars: d4(100 - yes), taker_outcome_side: rnd() < 0.5 ? 'yes' : 'no', created_time: iso(t), is_block_trade: false });
+}
+kSettledTrades.push({ trade_id: 'KXCPI-big', ticker: kSettled.ticker, count_fp: '30000.00', yes_price_dollars: '0.3000', no_price_dollars: '0.7000', taker_outcome_side: 'yes', created_time: iso(K_JUMP - 10 * H), is_block_trade: false });
+kSettledTrades.sort((a, b) => Date.parse(b.created_time) - Date.parse(a.created_time));
 const kBooks = {
   'KXBTCMAXY-26DEC31-T100000': { yes_dollars: [['0.3700', '200.00'], ['0.3800', '500.00']], no_dollars: [['0.5800', '400.00'], ['0.6000', '300.00']] },
 };
@@ -99,15 +124,21 @@ function kalshi(url, res) {
   m = p.match(/^\/events\/([^/]+)$/);
   if (m) { const e = kEventOf(m[1]); return e ? send({ event: e }) : send({ error: 'not found' }, 404); }
   if (p === '/markets/trades') {
-    const list = (kTrades.get(q.get('ticker')) || []).filter((t) => Date.parse(t.created_time) >= Number(q.get('min_ts') || 0) * 1000);
+    const all = q.get('ticker') === kSettled.ticker ? kSettledTrades : (kTrades.get(q.get('ticker')) || []);
+    const maxTs = q.get('max_ts') ? Number(q.get('max_ts')) * 1000 : Infinity;
+    const list = all.filter((t) => Date.parse(t.created_time) >= Number(q.get('min_ts') || 0) * 1000 && Date.parse(t.created_time) <= maxTs);
     const start = Number(q.get('cursor') || 0);
     const lim = Math.min(1000, Number(q.get('limit') || 100));
     return send({ trades: list.slice(start, start + lim), cursor: start + lim < list.length ? String(start + lim) : '' });
   }
+  if (p === '/markets') {
+    if (q.get('status') === 'settled') return send({ markets: [kSettled], cursor: '' });
+    return send({ markets: [...kMarkets.values()], cursor: '' });
+  }
   m = p.match(/^\/markets\/([^/]+)\/orderbook$/);
   if (m) { const mk = kMarkets.get(m[1]); return mk ? send({ orderbook_fp: kBook(mk) }) : send({ error: 'not found' }, 404); }
   m = p.match(/^\/markets\/([^/]+)$/);
-  if (m) { const mk = kMarkets.get(m[1]); return mk ? send({ market: mk }) : send({ error: 'not found' }, 404); }
+  if (m) { const mk = m[1] === kSettled.ticker ? kSettled : kMarkets.get(m[1]); return mk ? send({ market: mk }) : send({ error: 'not found' }, 404); }
   m = p.match(/^\/series\/([^/]+)\/markets\/([^/]+)\/candlesticks$/);
   if (m) {
     const from = Number(q.get('start_ts')) * 1000;
@@ -132,6 +163,7 @@ const evBtc = pEvent('9200', 'Will Bitcoin be above $100,000 on December 31, 202
 const evAI = pEvent('9300', 'Which company has the best AI model end of 2026?', ['Tech'], true);
 const evFed = pEvent('9400', 'Fed decision in December?', ['Economy'], true);
 const evGame = pEvent('9500', 'Lakers vs. Celtics', ['NBA', 'Sports']);
+const evSenate = pEvent('9600', 'Will the Senate confirm the Fed chair nominee by December 20?', ['Politics']);
 const pMarkets = [
   pMarket(501, evApple, evApple.title, null, 54, 56, 25, 95000, 30000, NOW + 22 * D),
   pMarket(601, evBtc, evBtc.title, null, 46, 48, 1, 80000, 120000, NOW + 22 * D, { rate: 0.07, exponent: 1, takerOnly: true }),
@@ -141,7 +173,9 @@ const pMarkets = [
   pMarket(801, evFed, 'Fed decreases interest rates by 25 bps after December 2026 meeting?', '25 bps decrease', 60, 62, 1, 60000, 200000, NOW + 8 * D),
   pMarket(802, evFed, 'No change in Fed interest rates after December 2026 meeting?', 'No change', 36, 38, -1, 40000, 150000, NOW + 8 * D),
   pMarket(901, evGame, 'Lakers vs. Celtics', null, 53, 55, 1, 70000, 90000, NOW + 2 * D, { rate: 0.05, exponent: 1, takerOnly: true }),
+  pMarket(1001, evSenate, evSenate.title, null, 98, 99, 58.5, 400000, 60000, NOW + 2 * D),
 ];
+const DECIDED_AT = NOW - 12 * H; // 1001 jumps 40¢ → 98.5¢ here
 pMarkets.find((m) => m.id === '901').outcomes = JSON.stringify(['Lakers', 'Celtics']);
 const pById = new Map(pMarkets.map((m) => [m.id, m]));
 const midOf = (m) => (m.bestBid + m.bestAsk) * 50;
@@ -156,12 +190,20 @@ for (const m of pMarkets) {
     const t = Math.floor((NOW - rnd() * 7 * D) / 1000);
     const buy = rnd() < 0.5;
     const yesTok = rnd() < 0.5;
-    const base = m.id === '501' && t * 1000 < NOW - 5 * H ? 30 : mid;
+    const base = m.id === '501' && t * 1000 < NOW - 5 * H ? 30 : m.id === '1001' && t * 1000 < DECIDED_AT ? 40 : mid;
     const price = (yesTok ? base : 100 - base) / 100;
     list.push({ proxy_wallet: wallets[i % 9], side: buy ? 'BUY' : 'SELL', size: 40 + Math.floor(rnd() * 200), price, timestamp: t, transaction_hash: `0x${m.id}${String(i).padStart(60, '0')}`, condition_id: m.conditionId, token_id: yesTok ? `${m.id}1` : `${m.id}2`, outcome: yesTok ? 'Yes' : 'No', outcome_index: yesTok ? 0 : 1, name: 'should-not-be-shown', pseudonym: 'Hidden-Pseudonym' });
   }
   if (m.id === '501') {
-    list.push({ proxy_wallet: FRESH, side: 'BUY', size: 133000, price: 0.30, timestamp: Math.floor((NOW - 5 * H) / 1000), transaction_hash: `0x${'f'.repeat(64)}`, condition_id: m.conditionId, token_id: '5011', outcome: 'Yes', outcome_index: 0, name: 'should-not-be-shown' });
+    list.push({ proxy_wallet: FRESH, side: 'BUY', size: 133000, price: 0.30, timestamp: Math.floor((NOW - 12 * H) / 1000), transaction_hash: `0x${'f'.repeat(64)}`, condition_id: m.conditionId, token_id: '5011', outcome: 'Yes', outcome_index: 0, name: 'should-not-be-shown' });
+  }
+  if (m.id === '1001') {
+    // After the outcome became evident: dozens of wallets buying Yes at 97–99¢ in sizes up to $30,000.
+    for (let i = 0; i < 120; i++) {
+      const t = Math.floor((DECIDED_AT + 10 * 60e3 + i * 5.5 * 60e3) / 1000);
+      const px = 0.97 + rnd() * 0.02;
+      list.push({ proxy_wallet: `0x${(1000 + i % 60).toString(16).padStart(40, 'b')}`, side: 'BUY', size: Math.round((500 + rnd() * 30000) / px), price: px, timestamp: t, transaction_hash: `0xbond${String(i).padStart(59, '0')}`, condition_id: m.conditionId, token_id: '10011', outcome: 'Yes', outcome_index: 0 });
+    }
   }
   list.sort((a, b) => b.timestamp - a.timestamp);
   pTrades.set(m.conditionId, list);
@@ -172,7 +214,7 @@ const pHistory = (token) => {
   const yes = token.endsWith('1');
   const out = [];
   for (let h = 7 * 24; h >= 0; h--) {
-    let v = m.id === '501' ? (h <= 5 ? 55 : 30) : midOf(m);
+    let v = m.id === '501' ? (h <= 5 ? 55 : 30) : m.id === '1001' ? (h <= 12 ? 98.5 : 40) : midOf(m);
     v += ((h % 3) - 1) * 0.3;
     out.push({ timestamp: Math.floor((Math.floor((NOW - h * H) / H) * H) / 1000), price: (yes ? v : 100 - v) / 100 });
   }
@@ -185,7 +227,7 @@ const pBook = (token) => {
   const bid = m.bestBid;
   const ask = m.bestAsk;
   // CLOB order: bids ascending and asks descending, best last.
-  return { bids: [{ price: String(bid - 0.02), size: '1000' }, { price: String(bid), size: '400' }], asks: [{ price: String(ask + 0.02), size: '1000' }, { price: String(ask), size: '400' }] };
+  return { bids: [{ price: String(Math.max(0.001, bid - 0.02)), size: '1000' }, { price: String(bid), size: '400' }], asks: [{ price: String(Math.min(0.999, ask + 0.02)), size: '1000' }, { price: String(ask), size: '400' }] };
 };
 function activityFor(user, q) {
   const rows = [];
@@ -200,11 +242,35 @@ function activityFor(user, q) {
   return { data: out.slice(0, lim), pagination: { has_more: out.length > lim, limit: lim, offset: 0, next_cursor: null } };
 }
 
+// A resolved Polymarket market for the backtest: decided (No) a day before close, then bought at 97–99¢.
+const P_CLOSE = NOW - 3 * D;
+const pClosed = {
+  ...pMarket(1101, pEvent('9700', 'Will the bill pass the House by December 15?', ['Politics']), 'Will the bill pass the House by December 15?', null, 0, 1, 0, 0, 0, P_CLOSE),
+  closed: true, active: false, acceptingOrders: false, outcomePrices: JSON.stringify(['0', '1']), closedTime: iso(P_CLOSE), volumeNum: 600000, umaResolutionStatus: 'resolved',
+};
+{
+  const list = [];
+  for (let i = 0; i < 700; i++) {
+    const t = Math.floor((P_CLOSE - rnd() * 12 * D) / 1000);
+    const yesP = t * 1000 < P_CLOSE - D ? 45 : 2;
+    const yesTok = rnd() < 0.5;
+    list.push({ proxy_wallet: wallets[i % 9], side: rnd() < 0.5 ? 'BUY' : 'SELL', size: 40 + Math.floor(rnd() * 200), price: (yesTok ? yesP : 100 - yesP) / 100, timestamp: t, transaction_hash: `0x1101${String(i).padStart(60, '0')}`, condition_id: pClosed.conditionId, token_id: yesTok ? '11011' : '11012', outcome: yesTok ? 'Yes' : 'No', outcome_index: yesTok ? 0 : 1 });
+  }
+  for (let i = 0; i < 80; i++) {
+    const t = Math.floor((P_CLOSE - D + 20 * 60e3 + i * 15 * 60e3) / 1000);
+    list.push({ proxy_wallet: `0x${(3000 + i % 40).toString(16).padStart(40, 'c')}`, side: 'BUY', size: Math.round((500 + rnd() * 20000) / 0.98), price: 0.98, timestamp: t, transaction_hash: `0xlate${String(i).padStart(59, '0')}`, condition_id: pClosed.conditionId, token_id: '11012', outcome: 'No', outcome_index: 1 });
+  }
+  list.sort((a, b) => b.timestamp - a.timestamp);
+  pTrades.set(pClosed.conditionId, list);
+}
+
 function polymarket(url, res) {
   const p = url.pathname;
   const q = url.searchParams;
   const send = (o, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (p === '/markets/keyset') return send({ markets: pMarkets, next_cursor: '' });
+  if (p === '/markets') return send(q.get('closed') === 'true' && Number(q.get('offset') || 0) === 0 ? [pClosed] : []);
+  if (p === '/markets/1101') return send(pClosed);
   let m = p.match(/^\/markets\/(\d+)$/);
   if (m) return pById.get(m[1]) ? send(pById.get(m[1])) : send({ error: 'not found' }, 404);
   m = p.match(/^\/events\/(\d+)$/);

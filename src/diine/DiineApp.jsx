@@ -14,27 +14,30 @@ import { DAPI, DIINE_ON, BANTHOM_URL, diineHref, MonitorBadge, useDiineTitle, Di
 
 const { useEffect, useLayoutEffect, useRef } = React;
 
+// Old addresses (#anomalies, #opportunities) still work.
+const VIEW_ALIAS = { anomalies: 'findings', opportunities: 'arbitrage' };
 export function parseDiine(raw) {
-  const h = raw || 'anomalies';
-  if (h === 'anomalies' || h === 'opportunities' || h === 'model') return { page: 'home', view: h, nav: h };
+  const h = VIEW_ALIAS[raw] || raw || 'findings';
+  if (h === 'findings' || h === 'arbitrage' || h === 'markets' || h === 'model') return { page: 'home', view: h, nav: h };
   let m = h.match(/^m-(kalshi|polymarket)-(.+)$/);
-  if (m) return { page: 'market', venue: m[1], id: m[2], nav: 'anomalies' };
+  if (m) return { page: 'market', venue: m[1], id: m[2], nav: 'findings' };
   m = h.match(/^w-(0x[0-9a-fA-F]{40})$/);
-  if (m) return { page: 'wallet', id: m[1].toLowerCase(), nav: 'anomalies' };
+  if (m) return { page: 'wallet', id: m[1].toLowerCase(), nav: 'findings' };
   m = h.match(/^o-([0-9a-f]{14})$/);
-  if (m) return { page: 'opportunity', id: m[1], nav: 'opportunities' };
+  if (m) return { page: 'opportunity', id: m[1], nav: 'arbitrage' };
   return { page: '404', nav: null };
 }
 
 const NAV = [
-  { id: 'anomalies', label: 'Unusual activity', short: 'Activity', icon: 'radar', href: diineHref.home },
-  { id: 'opportunities', label: 'Opportunities', short: 'Opportunities', icon: 'scale', href: diineHref.opportunities },
-  { id: 'model', label: 'Model', short: 'Model', icon: 'microscope', href: diineHref.model },
+  { id: 'findings', label: 'Findings', short: 'Findings', icon: 'radar', href: diineHref.findings },
+  { id: 'arbitrage', label: 'Arbitrage', short: 'Arbitrage', icon: 'scale', href: diineHref.arbitrage },
+  { id: 'markets', label: 'All markets', short: 'Markets', icon: 'table', href: diineHref.markets },
+  { id: 'model', label: 'Model and validation', short: 'Model', icon: 'microscope', href: diineHref.model },
 ];
 
 function Header({ nav, status }) {
   const o = status && status.opportunities;
-  const count = { anomalies: status ? status.activeSignals : null, opportunities: o ? (o.executable || 0) + (o.potential || 0) + (o.statistical || 0) : null };
+  const count = { findings: status && status.classes ? status.classes.suspicious : null, arbitrage: o ? (o.arbitrage || 0) + (o.unconfirmed || 0) : null };
   return (
     <header className="ds-header">
       <div className="ds-header-in">
@@ -67,7 +70,7 @@ function Footer() {
       <div className="ds-footer-in">
         <p className="ds-footer-note">
           <Icon n="shield" size={14} />
-          <span>DIINE flags statistical anomalies for research. A high score is not evidence that anyone traded on inside information, and nothing here is trading advice. Wallets appear only as public pseudonymous addresses; DIINE never infers who controls them.</span>
+          <span>DIINE flags unusual trading for research. A finding is not evidence that anyone traded on inside information, its scores are indices for ranking evidence rather than probabilities, and nothing here is trading advice. Wallets appear only as public pseudonymous addresses; DIINE never infers who controls them.</span>
         </p>
         <p className="ds-footer-links">
           <span>Data: Kalshi and Polymarket public APIs</span>
@@ -85,7 +88,7 @@ function NotFound() {
   return (
     <div className="page-stack">
       <PageHeader title="Page not found" />
-      <EmptyState title="There’s nothing at this address." action={<Button variant="secondary" href={diineHref.home}>Unusual activity</Button>} />
+      <EmptyState title="There’s nothing at this address." action={<Button variant="secondary" href={diineHref.home}>Findings</Button>} />
     </div>
   );
 }
@@ -122,7 +125,7 @@ function Router() {
   else page = <NotFound />;
   return (
     <div className="ds">
-      <a className="skip-link" href="#anomalies" onClick={(e) => { e.preventDefault(); const m = document.getElementById('main'); if (m) { m.setAttribute('tabindex', '-1'); m.focus(); } }}>Skip to main content</a>
+      <a className="skip-link" href="#findings" onClick={(e) => { e.preventDefault(); const m = document.getElementById('main'); if (m) { m.setAttribute('tabindex', '-1'); m.focus(); } }}>Skip to main content</a>
       <Header nav={route.nav} status={status} />
       <main id="main" className="ds-main">{page}</main>
       <Footer />

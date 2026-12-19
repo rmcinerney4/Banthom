@@ -203,9 +203,11 @@ function limited(req, name, perMinute) {
 async function diineRoute(req, res, p, url) {
   if (!diine.CONFIG.enabled) return json(req, res, 503, { error: 'DIINE is switched off on this server.' });
   if (p === '/api/diine/status') return json(req, res, 200, diine.status());
+  if (p === '/api/diine/findings') return json(req, res, 200, diine.findings(url.searchParams));
   if (p === '/api/diine/signals') return json(req, res, 200, diine.signals(url.searchParams));
   if (p === '/api/diine/opportunities') return json(req, res, 200, diine.opportunities(url.searchParams));
   if (p === '/api/diine/validation') return json(req, res, 200, diine.validation());
+  if (p === '/api/diine/backtest') return json(req, res, 200, diine.backtestReport() || { markets: 0 });
   let m = p.match(/^\/api\/diine\/opportunities\/([a-f0-9]{14})$/);
   if (m) { const o = diine.opportunity(m[1]); return o ? json(req, res, 200, o) : json(req, res, 404, { error: 'This opportunity is no longer current. Opportunities are re-checked every scan.' }); }
   m = p.match(/^\/api\/diine\/(markets|explain)\/(kalshi|polymarket)\/([^/]+)$/);
@@ -227,7 +229,7 @@ async function diineRoute(req, res, p, url) {
   if (m) {
     if (!VENUES.polymarket.enabled) return json(req, res, 503, { error: 'Polymarket data is switched off.' });
     if (limited(req, 'diine-wallet', 20)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
-    try { return json(req, res, 200, { ...(await polymarket.walletPage(m[1])), ...diine.walletInfo(m[1]) }); } catch (err) { return venueError(req, res, VENUES.polymarket, err, `wallet ${m[1]}`); }
+    try { return json(req, res, 200, { ...(await polymarket.walletPage(m[1])), ...diine.walletInfoFor(m[1]) }); } catch (err) { return venueError(req, res, VENUES.polymarket, err, `wallet ${m[1]}`); }
   }
   return json(req, res, 404, { error: 'Not found.' });
 }

@@ -152,15 +152,15 @@ test('pair arbitrage: depth walk, fees, and classification', () => {
   const pair = { id: 'p1', status: 'verified', k: row('kalshi', 55, 40), p: row('polymarket', 52, 54) };
   // Yes on Kalshi at 40 + No on Polymarket at 100 − 52 = 48 → 88¢ per $1 set before fees.
   const r = O.evaluatePair(pair, { kalshi: kBook, polymarket: pBook }, { kalshi: {}, polymarket: { rate: 0.04 } }, { now: NOW });
-  assert.equal(r.class, 'executable');
+  assert.equal(r.class, 'arbitrage');
   assert.equal(r.best.name, 'Buy Yes on Kalshi, No on Polymarket');
   assert.equal(r.best.sets, 300); // 100 @40+48, 50 @45+48, then 150 @45+50 = 95¢ + fees < 100
   assert.ok(r.netUsd > 0 && r.netUsd < r.best.grossUsd);
   assert.equal(r.maxLossIfDifferentUsd, r.capitalUsd);
   const unverified = O.evaluatePair({ ...pair, status: 'suggested' }, { kalshi: kBook, polymarket: pBook }, { kalshi: {}, polymarket: { rate: 0.04 } }, { now: NOW });
-  assert.equal(unverified.class, 'potential');
+  assert.equal(unverified.class, 'unconfirmed');
   const stale = O.evaluatePair(pair, { kalshi: { ...kBook, observedAt: NOW - 10 * 60e3 }, polymarket: pBook }, { kalshi: {}, polymarket: { rate: 0.04 } }, { now: NOW });
-  assert.equal(stale.class, 'potential');
+  assert.equal(stale.class, 'unconfirmed');
   // No crossing: 50 + 50 + fees ≥ 100 → no executable set.
   const tight = O.evaluatePair({ ...pair, k: row('kalshi', 49, 51), p: row('polymarket', 49, 51) },
     { kalshi: { bids: [{ price: 49, size: 100 }], asks: [{ price: 51, size: 100 }], observedAt: NOW }, polymarket: { bids: [{ price: 49, size: 100 }], asks: [{ price: 51, size: 100 }], observedAt: NOW } },
@@ -178,7 +178,7 @@ test('basket: buying No on every outcome of an exclusive event', () => {
   assert.equal(r.best.name, 'Buy No on all 3 outcomes');
   assert.equal(r.best.sets, 50);
   assert.equal(r.netUsd, 2.5);
-  assert.equal(r.class, 'potential');
+  assert.equal(r.class, 'unconfirmed');
   // Kalshi taker fees on No at 60, 65 and 70¢ are about 4.7¢ a set, leaving a sliver of the 5¢ edge.
   const kalshiFees = O.evaluateBasket({ exclusive: true }, rows, books, {}, { venue: 'kalshi', now: NOW });
   assert.ok(kalshiFees.netUsd > 0 && kalshiFees.netUsd < 0.5, `net ${kalshiFees.netUsd}`);

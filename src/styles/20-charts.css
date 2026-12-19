@@ -54,3 +54,8 @@
 .ladder-bid .ladder-bar { background: rgba(90, 199, 235, 0.38); }
 .ladder-label th { padding-top: 8px; color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
 .ladder-spread td { text-align: center; color: var(--text-3); font: 500 12px/18px var(--font-mono); padding: 6px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+/* Shaded windows (DIINE: positions examined, repricings) */
+.chart-band rect { fill: rgba(145, 185, 255, 0.07); }
+.chart-band text { fill: var(--text-3); font: 500 10px/1 var(--font-sans); }
+.chart-band-focus rect { fill: rgba(247, 198, 106, 0.08); }
+.chart-band-move rect { fill: rgba(70, 200, 229, 0.09); }

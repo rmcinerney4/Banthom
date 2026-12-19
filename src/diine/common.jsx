@@ -20,7 +20,9 @@ export function useDiineTitle(title) {
 const qs = (p) => new URLSearchParams(Object.entries(p).filter(([, v]) => v != null && v !== '' && v !== 'all')).toString();
 export const DAPI = {
   status: '/api/diine/status',
+  findings: (p = {}) => `/api/diine/findings?${qs(p)}`,
   signals: (p) => `/api/diine/signals?${qs(p)}`,
+  backtest: '/api/diine/backtest',
   opportunities: (p) => `/api/diine/opportunities?${qs(p)}`,
   opportunity: (id) => `/api/diine/opportunities/${encodeURIComponent(id)}`,
   validation: '/api/diine/validation',
@@ -30,8 +32,11 @@ export const DAPI = {
 };
 
 export const diineHref = {
-  home: '#anomalies',
-  opportunities: '#opportunities',
+  home: '#findings',
+  findings: '#findings',
+  arbitrage: '#arbitrage',
+  opportunities: '#arbitrage',
+  markets: '#markets',
   model: '#model',
   market: (id) => { const i = String(id).indexOf(':'); return `#m-${id.slice(0, i)}-${id.slice(i + 1)}`; },
   wallet: (a) => `#w-${a}`,
@@ -105,15 +110,117 @@ export function TypeChips({ types, max = 2 }) {
   );
 }
 
-const CLASS_TONE = { executable: 'success', potential: 'warning', statistical: 'info', signal: 'muted' };
+const CLASS_TONE = { arbitrage: 'success', unconfirmed: 'warning', mispricing: 'info' };
 export const CLASS_HELP = {
-  executable: 'Positive after fees at the depth shown, both contracts verified as the same question, and both order books less than two minutes old. Still modeled: prices can move before orders fill.',
-  potential: 'Positive after fees on paper, but something is unconfirmed: the pair is unverified, a book is stale, a fee is estimated, or the outcome set relies on venue rules. Check before acting.',
-  statistical: 'Prices differ by more than usual, but no hedged set of orders is profitable after spreads and fees. Not arbitrage.',
-  signal: 'Unusual trading activity in a related market. Context only, not a price inefficiency.',
+  arbitrage: 'A hedged set that is positive after taker fees, spreads and order-book depth, with both contracts verified as the same question, fresh order books, exactly modeled fees and a return above Treasury bills over the lockup. Still a model: prices can move before orders fill.',
+  unconfirmed: 'Positive after fees on paper, but something is unconfirmed or not worth the capital: the pair is unverified, a book is stale, a fee is estimated, the outcome set relies on venue rules, or the return is below Treasury bills. Check before acting.',
+  mispricing: 'Prices disagree by more than usual, but no hedged set of orders is profitable after spreads and fees. Not arbitrage.',
 };
 export function ClassBadge({ cls, label }) {
   return <Badge tone={CLASS_TONE[cls] || 'muted'} tip={CLASS_HELP[cls]}>{label || cls}</Badge>;
+}
+
+// ---------------------------------------------------------------- Activity classes and dimensions
+const ACT_TONE = { suspicious: 'warning', 'public-info': 'info', ordinary: 'muted', resolved: 'muted', insufficient: 'muted' };
+export const ACT_HELP = {
+  suspicious: 'Unusual positioning that the ordinary explanations DIINE can check don’t account for. A research lead, not evidence of wrongdoing.',
+  'public-info': 'The price moved, but positioning before the move was ordinary, or the move lines up with public signals.',
+  ordinary: 'Nothing unusual against this market’s own history, or something unusual with an ordinary explanation.',
+  resolved: 'The venue reports a result or a resolution under way, or has stopped trading. Excluded from findings.',
+  insufficient: 'Too few trades or prices to judge. Excluded from findings.',
+};
+export function ActivityBadge({ cls, label, size }) {
+  if (!cls) return <span className="muted">{DASH}</span>;
+  return <Badge tone={ACT_TONE[cls] || 'muted'} size={size} tip={ACT_HELP[cls]} className={cx('d-act', `d-act-${cls}`)}>{label || cls}</Badge>;
+}
+
+// The six dimensions. Every one is an index from 0 to 100 for ranking evidence, never a probability.
+export const DIM_INFO = {
+  anomaly: { label: 'Anomaly', tip: 'How unusual the positioning is against this market’s own history: the size of the largest position (by potential payout, corrected for how many positions there were), raised by corroboration such as trades ahead of a repricing, concentration in few traders and atypical wallets. Size alone reaches at most 35.' },
+  fpRisk: { label: 'False-positive risk', tip: 'How strongly ordinary explanations apply: near-certain prices, a prior trend, broad participation, the other venue moving first, a live game or scheduled release, two-sided trading, a thin book. Higher is worse. Shown only where positioning was unusual.', invert: true },
+  reliability: { label: 'Data reliability', tip: 'How complete the data behind the analysis is: trade history coverage, size of the comparison sample, hourly prices, whether traders can be told apart, and source errors.' },
+  quality: { label: 'Market quality', tip: 'Liquidity near the price, spread, 24-hour volume and participation, ranked against the markets DIINE scanned recently.' },
+  freshness: { label: 'Freshness', tip: 'How recent the evidence is: halves every 12 hours for live positioning and every 24 hours after a repricing.' },
+  confidence: { label: 'Confidence', tip: 'How well the classification holds up: data reliability combined with how many ordinary explanations were ruled out. An index for ranking, not the probability that anyone traded on inside information.' },
+};
+export function Meter({ value, tone = 'accent', label }) {
+  if (!isNum(value)) return <span className="d-meter d-meter-empty" aria-hidden="true" />;
+  return (
+    <span className={cx('d-meter', `d-meter-${tone}`)} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value)} aria-label={label}>
+      <span style={{ width: `${Math.max(2, Math.min(100, value))}%` }} />
+    </span>
+  );
+}
+const dimTone = (k, v) => {
+  if (!isNum(v)) return 'muted';
+  if (k === 'fpRisk') return v >= 50 ? 'muted' : 'accent';
+  if (k === 'anomaly') return v >= 45 ? 'warning' : 'accent';
+  return v >= 65 ? 'accent' : v >= 40 ? 'info' : 'muted';
+};
+export function Dimensions({ dims, compact, parts }) {
+  const keys = ['anomaly', 'fpRisk', 'reliability', 'quality', 'freshness', 'confidence'];
+  return (
+    <dl className={cx('d-dims', compact && 'is-compact')}>
+      {keys.map((k) => {
+        const v = dims ? dims[k] : null;
+        const sub = parts && parts[k];
+        return (
+          <div key={k} className="d-dim">
+            <dt>{DIM_INFO[k].label}{!compact && <InfoTip text={DIM_INFO[k].tip} label={DIM_INFO[k].label} />}</dt>
+            <dd>
+              <span className="d-dim-v num">{isNum(v) ? v : DASH}{k === 'confidence' && dims && dims.grade ? <span className="d-dim-grade"> · {dims.grade}</span> : null}</span>
+              <Meter value={v} tone={dimTone(k, v)} label={DIM_INFO[k].label} />
+            </dd>
+            {sub && sub.length > 0 && (
+              <ul className="d-dim-parts">
+                {sub.map((p) => <li key={p.label}><span>{p.label}</span><span className="muted">{p.display}</span><span className="num">{Math.round(p.score * 100)}</span></li>)}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+export function PriorityPill({ value }) {
+  if (!isNum(value)) return <span className="muted">{DASH}</span>;
+  return <span className="d-prio num" data-tip="Ranking index: anomaly × (1 − false-positive risk), weighted by reliability, market quality and freshness. Not a probability.">{value}</span>;
+}
+
+// A small price path for a finding card, with the examined window and the repricing shaded.
+export function FindingSpark({ points, focus, repricing, top, label }) {
+  const vals = (points || []).filter((p) => isNum(p.v));
+  if (vals.length < 3) return null;
+  const W = 260;
+  const Hh = 64;
+  const t0 = vals[0].t;
+  const t1 = vals[vals.length - 1].t;
+  let lo = Math.min(...vals.map((p) => p.v));
+  let hi = Math.max(...vals.map((p) => p.v));
+  if (hi - lo < 4) { lo -= 2; hi += 2; }
+  const x = (t) => 4 + ((Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0 || 1)) * (W - 8);
+  const y = (v) => 4 + (1 - (v - lo) / (hi - lo)) * (Hh - 8);
+  const d = vals.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+  const band = (a, b, cls) => (a != null && b != null && b > t0 && a < t1 ? <rect className={cls} x={x(a)} y={0} width={Math.max(2, x(b) - x(a))} height={Hh} /> : null);
+  return (
+    <svg viewBox={`0 0 ${W} ${Hh}`} className="d-fspark" role="img" aria-label={label}>
+      {focus && band(focus[0], focus[1], 'd-fspark-focus')}
+      {repricing && band(repricing.a, repricing.b, 'd-fspark-move')}
+      <path d={d} fill="none" stroke="var(--chart-1)" strokeWidth="1.75" strokeLinejoin="round" />
+      {top && isNum(top.t0) && top.t0 >= t0 && <circle cx={x(top.t0)} cy={y((vals.find((p) => p.t >= top.t0) || vals[vals.length - 1]).v)} r="3.5" className="d-fspark-dot" />}
+    </svg>
+  );
+}
+
+export function PricingCheck({ pricing, compact }) {
+  const text = pricing ? pricing.text : 'No matching market on the other venue and not part of an outcome set DIINE checked, so there is no independent price to compare against.';
+  const tone = pricing && pricing.mismatch ? 'warning' : pricing && (pricing.class === 'arbitrage' || pricing.class === 'unconfirmed') ? 'success' : 'muted';
+  return (
+    <p className={cx('d-pricing', `d-pricing-${tone}`, compact && 'is-compact')}>
+      <Icon n={tone === 'success' ? 'scale' : tone === 'warning' ? 'triangle-alert' : 'calculator'} size={14} />
+      <span>{text}{pricing && pricing.oppId ? <> <a href={diineHref.opportunity(pricing.oppId)}>Details</a></> : null}</span>
+    </p>
+  );
 }
 
 // ---------------------------------------------------------------- Status strip
@@ -141,13 +248,16 @@ export function StatusStrip({ status, error }) {
     );
   }
   const tracked = Object.values(status.trackedMarkets || {}).reduce((a, b) => a + b, 0);
+  const c = status.classes || {};
+  const ex = status.excluded || {};
+  const excludedTotal = Object.values(ex).reduce((n, v) => n + Object.values(v || {}).reduce((a, b) => a + b, 0), 0);
   const o = status.opportunities || {};
-  const opps = (o.executable || 0) + (o.potential || 0) + (o.statistical || 0);
   const items = [
-    ['Markets tracked', fmtInt(tracked), `Open markets in Banthom’s live snapshot: ${Object.entries(status.trackedMarkets || {}).map(([k, n]) => `${k === 'kalshi' ? 'Kalshi' : 'Polymarket'} ${fmtInt(n)}`).join(', ')}.`],
-    ['Analyzed', fmtInt(status.scannedMarkets), 'Markets DIINE has scored in the last two days. Each cycle scans the most active, fastest-moving and soon-closing markets first, then rotates through the rest.'],
-    ['Active signals', fmtInt(status.activeSignals), `Markets scoring ${status.config.signalMin} or more with at least one strong factor and enough data. ${fmtInt(status.elevated)} more are elevated (${status.config.elevatedMin}–${status.config.signalMin - 1}).`],
-    ['Opportunities', fmtInt(opps), `Executable ${o.executable || 0} · potential ${o.potential || 0} · statistical ${o.statistical || 0}. Unusual-signal context items aren’t counted.`],
+    ['Markets tracked', fmtInt(tracked), `Open markets in Banthom’s live snapshot: ${Object.entries(status.trackedMarkets || {}).map(([k, n]) => `${k === 'kalshi' ? 'Kalshi' : 'Polymarket'} ${fmtInt(n)}`).join(', ')}. ${fmtInt(excludedTotal)} were set aside before analysis in the last cycle (too little volume, no quote, halted or resolving, or decided long ago).`],
+    ['Analyzed', fmtInt(status.scannedMarkets), 'Markets DIINE has analyzed in the last two days. Each cycle takes the biggest moves, unusual turnover and markets closing soon first, then rotates through the rest.'],
+    ['Suspicious', fmtInt(c.suspicious || 0), 'Markets where unusual positioning isn’t accounted for by the ordinary explanations DIINE checks.'],
+    ['Public information', fmtInt(c['public-info'] || 0), 'Markets that moved on public signals, or whose outcome is already reflected in the price.'],
+    ['Arbitrage, modeled', fmtInt(o.arbitrage || 0), `Hedged sets positive after fees, verified and worth the capital: ${o.arbitrage || 0}. Also listed under Arbitrage: ${o.unconfirmed || 0} unconfirmed and ${o.mispricing || 0} potential mispricings.`],
     ['Last scan', status.lastScanAt ? `${fmtAge(Math.max(0, now - status.lastScanAt))} ago` : DASH, status.lastScanAt ? `Finished ${fmtTimeSec(status.lastScanAt)}${status.lastScanSeconds != null ? ` in ${status.lastScanSeconds}s` : ''}. A cycle runs every ${Math.round(status.config.scanSeconds / 60)} minutes.` : 'No scan has finished yet.'],
   ];
   return (
@@ -169,7 +279,7 @@ export function StatusStrip({ status, error }) {
 export function ResearchNote({ children }) {
   return (
     <p className="d-note"><Icon n="shield" size={14} />
-      <span>{children || 'DIINE flags statistical anomalies for research. A high score is not evidence that anyone traded on inside information, and nothing here is trading advice. Wallets are shown only as public pseudonymous addresses.'}</span>
+      <span>{children || 'DIINE flags unusual trading for research. A finding is not evidence that anyone traded on inside information, its scores are indices rather than probabilities, and nothing here is trading advice. Wallets are shown only as public pseudonymous addresses.'}</span>
     </p>
   );
 }

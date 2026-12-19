@@ -57,18 +57,23 @@ own resolution text.
   separate venue with its own approved-member API and is not connected.
 - `POLYMARKET_ENABLED=false` turns it off. API: `/api/polymarket/…` with the same routes as Kalshi.
 
-## DIINE (anomalies and opportunities)
+## DIINE (findings and arbitrage)
 
-DIINE is a companion website at `/diine` (or its own domain via `DIINE_HOSTS`), served by the same server: an anomaly scanner that scores Kalshi and
-Polymarket markets 0–100 on unusual trading (trade size, volume, repricing, wallet behaviour,
-one-sided flow, late trading, book imbalance) and an opportunity engine that checks cross-venue pairs
-and outcome sets after fees and order-book depth. It runs on the same public, keyless venue APIs,
-through its own slow request lanes. Wallets are shown only as public Polygon addresses.
+DIINE is a companion website at `/diine` (or its own domain via `DIINE_HOSTS`), served by the same server.
+Model 0.2 looks for unusual positioning *before* repricings on Kalshi and Polymarket, judged against each
+market's own history, and sets aside activity that ordinary explanations account for (decided markets,
+trend following, broad participation, the other venue moving first, live games and scheduled releases,
+market making, thin books). Findings carry six scores (anomaly, false-positive risk, data reliability,
+market quality, freshness, confidence), a plain-English summary, evidence, risk factors and a pricing
+check. Arbitrage is kept separate: hedged pairs and outcome sets after fees, spreads and depth, which must
+beat Treasury bills over their lockup to count as confirmed. It runs on the same public, keyless venue
+APIs, through its own slow request lanes. Wallets are shown only as public Polygon addresses.
 
-- Code: `server/diine/` (model, opportunity maths, engine, optional AI summary) and `src/diine/`.
-- Detection history is saved next to `REVIEWS_FILE` (on the Railway volume in production).
+- Code: `server/diine/` (detection model, statistics, opportunity maths, validation, backtest, engine,
+  optional AI summary) and `src/diine/`. The previous model (0.1) still runs alongside for comparison.
+- Detection history and backtest results are saved next to `REVIEWS_FILE` (on the Railway volume in production).
 - `DIINE_ENABLED=false` switches it off; `ANTHROPIC_API_KEY` turns on optional AI summaries.
-- Full description, weights, validation status, sources and limits: `docs/diine.md`.
+- Full description, scores, classes, validation, backtest, sources and limits: `docs/diine.md`.
 - `npm test` runs the model tests and an end-to-end test against `test/fixtures/mock-venues.mjs`.
 
 ## Memory

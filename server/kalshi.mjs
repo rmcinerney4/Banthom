@@ -410,9 +410,9 @@ const seriesInfo = (t) => cached(caches.series, t, SERIES_TTL, async () => {
   return seriesEntry(data.series);
 });
 
-export async function marketDetail(ticker) {
+export async function marketDetail(ticker, opts = {}) {
   const market = await cached(caches.market, ticker, 10e3, async () => {
-    const data = await getJSON(`/markets/${encodeURIComponent(ticker)}`, null, interactive);
+    const data = await getJSON(`/markets/${encodeURIComponent(ticker)}`, null, opts.research ? research : interactive);
     if (!data.market) throw new HttpError(404, 'Market not found');
     return detailMarket(data.market, Date.now());
   });
@@ -517,6 +517,65 @@ export function trades(ticker, { sinceMs = Date.now() - 7 * 86400e3, maxPages = 
     out.sort((a, b) => b.t - a.t);
     return { trades: out, truncated, observedAt: Date.now(), source: `${new URL(BASE).host}/trade-api/v2/markets/trades` };
   }, 8); // trade lists can hold thousands of rows each: keep only a few, just to share one fetch between callers
+}
+
+// ---------------------------------------------------------------- DIINE: market state, resolved markets
+// Status, result, scheduled times and the event's strike date for one market (research lane).
+export async function marketMeta(ticker) {
+  const d = await marketDetail(ticker, { research: true });
+  const m = d.market;
+  return {
+    status: m.status, result: m.result || null, expectedExpiration: m.expectedExpiration, canCloseEarly: m.canCloseEarly,
+    opens: m.opens, closes: m.closes, strikeDate: d.event ? d.event.strikeDate : null, series: d.event ? d.event.series : null,
+  };
+}
+export async function resolutionOf(ticker) {
+  const data = await getJSON(`/markets/${encodeURIComponent(ticker)}`, null, research);
+  if (!data.market) throw new HttpError(404, 'Market not found');
+  const r = String(data.market.result || '').toLowerCase();
+  return { closed: !ACTIVE.has(data.market.status), outcome: r === 'yes' || r === 'no' ? r : null, at: ts(data.market.settlement_ts || data.market.close_time) };
+}
+// The series category for an event ticker, from the series list the collector keeps (Kalshi event
+// tickers start with their series ticker).
+const seriesCategory = (eventTicker) => {
+  const s = state.series.get(String(eventTicker || '').split('-')[0]);
+  return s ? s.category : null;
+};
+
+// Recently settled markets with the most volume, for DIINE's backtest. Kalshi lists markets in its own
+// order, not by volume, so the range is read in daily slices (one page each) to sample it evenly.
+export async function settledMarkets({ fromMs, toMs, limit = 40, minContracts = 20000 } = {}) {
+  const out = [];
+  const seen = new Set();
+  const day = 86400e3;
+  for (let end = toMs; end > fromMs; end -= day) {
+    const start = Math.max(fromMs, end - day);
+    const data = await getJSON('/markets', { status: 'settled', min_close_ts: Math.floor(start / 1000), max_close_ts: Math.floor(end / 1000), limit: 1000 }, research);
+    for (const m of data.markets || []) {
+      const r = String(m.result || '').toLowerCase();
+      const vol = count(m.volume_fp, m.volume);
+      if (seen.has(m.ticker) || (r !== 'yes' && r !== 'no') || !(vol >= minContracts) || (m.market_type && m.market_type !== 'binary') || m.mve_collection_ticker) continue;
+      seen.add(m.ticker);
+      out.push({ id: m.ticker, ticker: m.ticker, event: m.event_ticker, label: m.yes_sub_title || m.title || m.ticker, eventTitle: m.title || m.event_ticker,
+        category: seriesCategory(m.event_ticker) || 'Other', closes: ts(m.close_time), expectedExpiration: ts(m.expected_expiration_time), volume: vol, outcome: r });
+    }
+  }
+  return out.sort((a, b) => b.volume - a.volume).slice(0, limit * 3);
+}
+// Trades for a settled market between two times (backtest).
+export async function closedTrades(ticker, { sinceMs, untilMs, maxPages = 5 } = {}) {
+  const out = [];
+  let cursor = '';
+  let truncated = false;
+  for (let page = 0; page < maxPages; page++) {
+    const data = await getJSON('/markets/trades', { ticker, min_ts: Math.floor(sinceMs / 1000), max_ts: Math.floor(untilMs / 1000), limit: 1000, cursor }, research);
+    for (const x of data.trades || []) { const n = normTrade(x); if (n) out.push(n); }
+    cursor = data.cursor || '';
+    if (!cursor) break;
+    if (page === maxPages - 1) truncated = true;
+  }
+  out.sort((a, b) => b.t - a.t);
+  return { trades: out, truncated, observedAt: Date.now() };
 }
 
 // The fee schedule of the series an event belongs to (fee_type and fee_multiplier).

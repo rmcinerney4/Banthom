@@ -182,10 +182,13 @@ function compactMarket(m, observedAt) {
     oi: null,
     liq: num(m.liquidityNum ?? m.liquidity),
     closes: ts(m.endDate || m.endDateIso),
+    // Not accepting orders, or a resolution proposed, disputed or done: DIINE leaves these out.
+    halt: m.acceptingOrders === false || RESOLVING.test(String(m.umaResolutionStatus || '')),
     observedAt,
     ...outcomeNames(m),
   };
 }
+const RESOLVING = /propos|disput|resolv|settl/i;
 // Most markets are Yes/No. For the rest (e.g. two teams) keep the names: "Yes" is the first outcome.
 function outcomeNames(m) {
   const oc = jsonList(m.outcomes);
@@ -482,7 +485,7 @@ export async function feeInfo(id) {
   return { enabled: true, rate, exponent: 1, estimated: true, note: `No fee schedule on the market; ${ev.category} category rate assumed.` };
 }
 
-const dataCache = { trades: new Map(), stats: new Map(), wallet: new Map(), prev: new Map(), page: new Map() };
+const dataCache = { trades: new Map(), stats: new Map(), wallet: new Map(), prev: new Map(), page: new Map(), closed: new Map() };
 
 function normTrade(x, yesTok) {
   const token = String(x.token_id || x.asset || '');
@@ -504,32 +507,36 @@ function normTrade(x, yesTok) {
 export function trades(id, { sinceMs = Date.now() - 7 * 86400e3, maxPages = 3, research: slow = true } = {}) {
   return cached(dataCache.trades, `${id}|${Math.floor(sinceMs / 600e3)}|${maxPages}`, 60e3, async () => {
     const m = await loadMarket(id);
-    const cid = m.conditionId || m.condition_id;
-    if (!cid) throw new HttpError(404, 'This market has no condition id.');
-    noteCondition(cid, String(id));
-    const yesTok = tokensOf(m)[0] || null;
-    const out = [];
-    let cursor = '';
-    let truncated = false;
-    for (let page = 0; page < maxPages; page++) {
-      const params = { condition: cid, limit: 1000, taker_only: 'true' };
-      if (cursor) params.cursor = cursor;
-      const data = await getJSON(DATA, '/v2/trades', params, slow ? research : interactive);
-      let oldest = Infinity;
-      for (const x of data.data || []) {
-        const n = normTrade(x, yesTok);
-        if (!n) continue;
-        oldest = Math.min(oldest, n.t);
-        if (n.t >= sinceMs) out.push(n);
-      }
-      const pg = data.pagination || {};
-      cursor = pg.next_cursor || '';
-      if (!cursor || !pg.has_more || oldest < sinceMs) break;
-      if (page === maxPages - 1) truncated = true;
-    }
-    out.sort((a, b) => b.t - a.t);
-    return { trades: out, truncated, conditionId: cid, observedAt: Date.now(), source: `${new URL(DATA).host}/v2/trades` };
+    return fetchTrades(m, String(id), { sinceMs, maxPages, run: slow ? research : interactive });
   }, 8); // trade lists can hold thousands of rows each: keep only a few, just to share one fetch between callers
+}
+
+async function fetchTrades(m, id, { sinceMs, untilMs = Infinity, maxPages, run }) {
+  const cid = m.conditionId || m.condition_id;
+  if (!cid) throw new HttpError(404, 'This market has no condition id.');
+  if (!m.closed) noteCondition(cid, id);
+  const yesTok = tokensOf(m)[0] || null;
+  const out = [];
+  let cursor = '';
+  let truncated = false;
+  for (let page = 0; page < maxPages; page++) {
+    const params = { condition: cid, limit: 1000, taker_only: 'true' };
+    if (cursor) params.cursor = cursor;
+    const data = await getJSON(DATA, '/v2/trades', params, run);
+    let oldest = Infinity;
+    for (const x of data.data || []) {
+      const n = normTrade(x, yesTok);
+      if (!n) continue;
+      oldest = Math.min(oldest, n.t);
+      if (n.t >= sinceMs && n.t <= untilMs) out.push(n);
+    }
+    const pg = data.pagination || {};
+    cursor = pg.next_cursor || '';
+    if (!cursor || !pg.has_more || oldest < sinceMs) break;
+    if (page === maxPages - 1) truncated = true;
+  }
+  out.sort((a, b) => b.t - a.t);
+  return { trades: out, truncated, conditionId: cid, observedAt: Date.now(), source: `${new URL(DATA).host}/v2/trades` };
 }
 
 const tsAny = (v) => {
@@ -557,16 +564,21 @@ export function walletBase(address, { research: slow = true } = {}) {
     const since = Math.floor((Date.now() - 30 * 86400e3) / 1000);
     const recent = await getJSON(DATA, '/v2/activity', { user: a, type: 'TRADE', start: since, limit: 500 }, run).catch(() => null);
     const byCondition = {};
+    const maxByCondition = {};
     let total = 0;
     for (const r of (recent && recent.data) || []) {
       const usd = num(r.usdc_size) ?? (num(r.size) != null && num(r.price) != null ? num(r.size) * num(r.price) : null);
       if (usd == null || !r.condition_id) continue;
       byCondition[r.condition_id] = (byCondition[r.condition_id] || 0) + usd;
+      if (!(maxByCondition[r.condition_id] >= usd)) maxByCondition[r.condition_id] = usd;
       total += usd;
     }
+    // The wallet's largest single trades in its ten biggest markets (lets DIINE compare a position with
+    // the wallet's own trades elsewhere without keeping its whole history).
+    const topTrades = Object.entries(maxByCondition).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([cid, usd]) => [cid, Math.round(usd * 100) / 100]);
     return {
       address: a, known: !!stats, marketsTraded: stats ? num(stats.trades) : null, allTimePnl: stats ? num(stats.all_time_pnl) : null,
-      biggestWin: stats ? num(stats.biggest_win) : null, firstSeen, byCondition, recentTradeUsd: total,
+      biggestWin: stats ? num(stats.biggest_win) : null, firstSeen, byCondition, topTrades, recentTradeUsd: total,
       recentTruncated: !!(recent && recent.pagination && recent.pagination.has_more), observedAt: Date.now(),
       error: st && st.error ? String(st.error.message || st.error) : null,
     };
@@ -604,9 +616,66 @@ export function walletPage(address) {
       type: r.type || '', t: tsAny(r.timestamp), conditionId: r.condition_id || null, marketId: marketForCondition(r.condition_id), title: r.title || '', slug: r.event_slug || r.slug || '',
       side: r.side || '', outcome: r.outcome || '', size: num(r.size), price: cents(r.price), usd: num(r.usdc_size), tx: r.transaction_hash || null,
     }));
-    const { byCondition, ...summary } = base;
+    const { byCondition, topTrades, ...summary } = base;
     return { ...summary, activity: acts, activityMore: !!(activity && activity.pagination && activity.pagination.has_more), open: pos(open), closed: pos(closed), observedAt: Date.now(), source: `${new URL(DATA).host}/v2` };
   }, 50);
+}
+
+// ---------------------------------------------------------------- DIINE: market state, resolved markets
+// What DIINE needs to know about one market's state: whether it still trades, whether a resolution is
+// under way, the game start for sports, and (once resolved) which outcome won.
+export async function marketMeta(id) {
+  const m = await loadMarket(id);
+  const ev = (Array.isArray(m.events) && m.events[0]) || {};
+  const uma = String(m.umaResolutionStatus || '').trim();
+  return {
+    closed: !!m.closed, acceptingOrders: m.acceptingOrders !== false, resolving: RESOLVING.test(uma) ? uma : null,
+    halted: m.acceptingOrders === false && !m.closed,
+    gameStart: ts(m.gameStartTime || m.eventStartTime || ev.startTime || null), opens: ts(m.startDate || m.startDateIso), closes: ts(m.endDate || m.endDateIso),
+    outcome: outcomeOf(m), slug: ev.slug || m.slug || '', conditionId: m.conditionId || m.condition_id || null,
+  };
+}
+// "yes" or "no" once the market has resolved to one outcome (outcomePrices ["1","0"] or ["0","1"]).
+function outcomeOf(m) {
+  const px = jsonList(m.outcomePrices).map(Number);
+  if (!m.closed || px.length !== 2 || px.some((x) => !Number.isFinite(x))) return null;
+  if (px[0] > 0.99 && px[1] < 0.01) return 'yes';
+  if (px[1] > 0.99 && px[0] < 0.01) return 'no';
+  return null;
+}
+export async function resolutionOf(id) {
+  const m = await getJSON(GAMMA, `/markets/${encodeURIComponent(id)}`, null, research);
+  if (!m || m.id == null) throw new HttpError(404, 'Market not found');
+  return { closed: !!m.closed, outcome: outcomeOf(m), at: ts(m.closedTime || m.umaEndDate || m.endDate) };
+}
+
+// Recently resolved markets with the most volume, for DIINE's backtest (Gamma, closed markets).
+export async function closedMarkets({ fromMs, toMs, limit = 40, minVolume = 20000 } = {}) {
+  const out = [];
+  for (let offset = 0; offset < 600 && out.length < limit * 3; offset += 100) {
+    const params = { closed: 'true', limit: 100, offset, order: 'volumeNum', ascending: 'false', end_date_min: new Date(fromMs).toISOString(), end_date_max: new Date(toMs).toISOString(), volume_num_min: minVolume };
+    const data = await getJSON(GAMMA, '/markets', params, research);
+    const list = Array.isArray(data) ? data : (data && data.data) || [];
+    for (const m of list) {
+      const outcome = outcomeOf(m);
+      if (!outcome || !(m.conditionId || m.condition_id)) continue;
+      const ev = eventOf(m);
+      const yesNo = jsonList(m.outcomes).map(String);
+      out.push({ id: String(m.id), conditionId: m.conditionId || m.condition_id, label: m.groupItemTitle || m.question || String(m.id), eventTitle: ev.title, category: ev.category,
+        closes: ts(m.closedTime || m.endDate || m.endDateIso), volume: num(m.volumeNum ?? m.volume), outcome, gameStart: ts(m.gameStartTime || null),
+        names: yesNo.length === 2 && yesNo[0].toLowerCase() !== 'yes' ? { yes: yesNo[0], no: yesNo[1] } : null });
+      dataCache.closed.set(String(m.id), { closed: true, conditionId: m.conditionId || m.condition_id, version: m.version, positionIds: m.positionIds, clobTokenIds: m.clobTokenIds });
+    }
+    if (list.length < 100) break;
+  }
+  while (dataCache.closed.size > 400) dataCache.closed.delete(dataCache.closed.keys().next().value);
+  return out.slice(0, limit * 3);
+}
+// Trades for a resolved market from the backtest's own listing (no Gamma lookup needed).
+export function closedTrades(id, { sinceMs, untilMs, maxPages = 5 } = {}) {
+  const m = dataCache.closed.get(String(id));
+  if (!m) return Promise.reject(new HttpError(404, 'Unknown closed market'));
+  return fetchTrades(m, String(id), { sinceMs, untilMs, maxPages, run: research });
 }
 
 // Which open Banthom market a condition id belongs to (for linking wallet activity).

@@ -6,7 +6,7 @@ import { usePolled } from '../data/live.js';
 import { useCopy } from '../lib/hooks.js';
 import { useStore } from '../store.jsx';
 import { fmtInt, fmtCentsAuto, fmtDateShort, fmtDateTimeShort, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
-import { DAPI, diineHref, fmtUsd, shortAddr, polygonTx, polygonAddr, ScoreBadge, ResearchNote, useDiineTitle } from './common.jsx';
+import { DAPI, diineHref, fmtUsd, shortAddr, polygonTx, polygonAddr, ActivityBadge, ResearchNote, useDiineTitle } from './common.jsx';
 
 export function DiineWallet({ address }) {
   const a = String(address).toLowerCase();
@@ -15,7 +15,7 @@ export function DiineWallet({ address }) {
   const { toast } = useStore();
   useDiineTitle(`Wallet ${shortAddr(a)}`);
   const header = (
-    <PageHeader title={<span className="mono d-addr">{a}</span>} crumbs={[{ label: 'Unusual activity', href: diineHref.home }, { label: 'Wallet' }]}
+    <PageHeader title={<span className="mono d-addr">{a}</span>} crumbs={[{ label: 'Findings', href: diineHref.findings }, { label: 'Wallet' }]}
       sub="A public Polymarket proxy wallet on Polygon. DIINE shows the address and its public on-chain trading only; it never infers who controls a wallet."
       actions={<>
         <Button variant="secondary" icon="copy" onClick={async () => toast((await copy(a)) ? 'Address copied.' : 'Couldn’t copy. Select the address and copy it instead.')}>Copy address</Button>
@@ -54,13 +54,13 @@ export function DiineWallet({ address }) {
             <div className="table-scroll">
               <table className="table table-compact">
                 <caption className="sr-only">Markets DIINE analyzed in which this wallet traded</caption>
-                <thead><tr><th scope="col">Market</th><th scope="col">Score</th><th scope="col">Large trades by this wallet</th></tr></thead>
+                <thead><tr><th scope="col">Market</th><th scope="col">Classification</th><th scope="col">Positions DIINE examined</th></tr></thead>
                 <tbody>
                   {data.diineMarkets.map((m) => (
                     <tr key={m.marketId}>
                       <td><a href={diineHref.market(m.marketId)}>{m.eventTitle && m.eventTitle !== m.label ? `${m.eventTitle}: ${m.label}` : m.label}</a></td>
-                      <td><ScoreBadge score={m.score} /></td>
-                      <td>{m.large.length ? m.large.map((t) => <span key={t.t} className="d-largeline">{t.dir > 0 ? 'Yes' : 'No'} {fmtUsd(t.usd)} · {fmtDateTimeShort(t.t)}{polygonTx(t.tx) && <> · <a href={polygonTx(t.tx)} target="_blank" rel="noopener noreferrer" aria-label="Transaction on Polygonscan"><Icon n="external-link" size={12} /></a></>}</span>) : <span className="muted">None</span>}</td>
+                      <td><ActivityBadge cls={m.cls} label={m.classLabel} size="sm" /></td>
+                      <td>{m.positions.length ? m.positions.map((t) => <span key={`${t.t}-${t.kind}`} className="d-largeline">{t.dir > 0 ? 'Yes' : 'No'} {fmtUsd(t.usd)} at {fmtCentsAuto(t.vwap)} · {fmtDateTimeShort(t.t)}{isNum(t.share) ? ` · ${Math.round(t.share * 100)}% of that side’s buying` : ''}{polygonTx(t.tx) && <> · <a href={polygonTx(t.tx)} target="_blank" rel="noopener noreferrer" aria-label="Transaction on Polygonscan"><Icon n="external-link" size={12} /></a></>}</span>) : <span className="muted">Traded here, but not among the positions examined</span>}</td>
                     </tr>
                   ))}
                 </tbody>
