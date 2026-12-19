@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import * as M from './model.mjs';
 import * as D from './detect.mjs';
 import * as O from './opportunity.mjs';
-import { validationReport } from './validate.mjs';
+import { validationReport, summarize } from './validate.mjs';
 import { createBacktest } from './backtest.mjs';
 import { entropyBits, logit, round } from './stats.mjs';
 
@@ -87,6 +87,7 @@ function load() {
     state.controls = (raw.controls2 || []).filter((d) => d && d.t >= cutoff);
     for (const a of raw.assessments || []) if (a && a.id && a.model === D.MODEL_VERSION && a.scannedAt >= Date.now() - 2 * DAY) state.scanned.set(a.id, a);
     console.log(`[diine] loaded ${state.findings.length} findings, ${state.controls.length} control observations, ${state.legacy.length} legacy detections, ${state.scanned.size} recent results from ${CONFIG.file}`);
+    logValidation('on file');
   } catch (err) {
     if (err.code === 'ENOENT') console.log(`[diine] no saved history yet (${CONFIG.file})`);
     else console.warn(`[diine] could not read ${CONFIG.file}: ${err.message}`);
@@ -364,6 +365,12 @@ function legacyDir(an) {
   return flow && flow.value ? Math.sign(flow.value) : 0;
 }
 
+// One line of validation figures for the logs (at start-up and hourly).
+function logValidation(when) {
+  const f = (s) => `n=${s.n} late=${s.late.share ?? '-'} extreme=${s.extremeShare ?? '-'} move24=${s.h24.mean ?? '-'}pp (n=${s.h24.n}) won=${s.resolved.agree ?? '-'} (n=${s.resolved.n}) edge=${s.edge.mean ?? '-'}¢`;
+  console.log(`[diine] validation (${when}): model ${D.MODEL_VERSION} ${f(summarize(state.findings))} · control ${f(summarize(state.controls))} · model 0.1 ${f(summarize(state.legacy))}`);
+}
+
 // Fills in later prices (1, 6, 24, 72 hours after detection) from Banthom's snapshot.
 function followUp() {
   const now = Date.now();
@@ -582,7 +589,9 @@ async function cycle() {
     const byClass = {};
     for (const o of state.opportunities.values()) byClass[o.class] = (byClass[o.class] || 0) + 1;
     const legacySignals = [...state.scanned.values()].filter((a) => a.legacy && a.legacy.signal).length;
-    console.log(`[diine] cycle ${state.cycle}: scanned ${venues.map((v, i) => `${counts[i]} ${v}`).join(', ')} in ${(state.lastScanMs / 1000).toFixed(0)}s; model ${D.MODEL_VERSION}: ${JSON.stringify(by)}; legacy model would show ${legacySignals} signals; opportunities ${JSON.stringify(byClass)}; ${state.mismatched.length} mismatched pairs; excluded ${JSON.stringify(state.excluded)}; wallets ${state.budget.wallets}, pair histories ${state.budget.pairHistories}`);
+    const setAside = [...state.scanned.values()].filter((a) => a.pattern === 'explained' || a.pattern === 'unconfirmed').length;
+    console.log(`[diine] cycle ${state.cycle}: scanned ${venues.map((v, i) => `${counts[i]} ${v}`).join(', ')} in ${(state.lastScanMs / 1000).toFixed(0)}s; model ${D.MODEL_VERSION}: ${JSON.stringify(by)}, ${setAside} set aside; legacy model would show ${legacySignals} signals; opportunities ${JSON.stringify(byClass)}; ${state.mismatched.length} mismatched pairs; excluded ${JSON.stringify(state.excluded)}; wallets ${state.budget.wallets}, pair histories ${state.budget.pairHistories}`);
+    if (state.cycle % 6 === 1) logValidation(`cycle ${state.cycle}`);
   } catch (err) {
     state.lastErrors.push({ at: Date.now(), where: 'cycle', message: err.message });
     console.warn(`[diine] cycle failed: ${err.message}`);
