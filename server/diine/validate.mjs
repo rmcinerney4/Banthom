@@ -54,6 +54,7 @@ export function validationReport({ findings = [], controls = [], legacy = [], si
       all: summarize(findings),
       byPattern: ['unusual-positioning', 'ahead-of-repricing'].map((p) => ({ pattern: p, ...summarize(findings.filter((f) => f.pattern === p)) })),
       byPriority: bands.map(([label, lo, hi]) => ({ label, ...summarize(findings.filter((f) => (f.priority ?? 0) >= lo && (f.priority ?? 0) < hi)) })),
+      byGrade: GRADES.map(([label]) => ({ label, ...summarize(findings.filter((f) => gradeOf(f.confidence) === label)) })),
       control: summarize(controls),
       perDay: days >= 1 ? round(findings.length / days, 2) : null,
     },
@@ -66,4 +67,20 @@ function legacyBlock(legacy, now) {
   for (const d of legacy) if (d.t < since) since = d.t;
   const days = (now - since) / 86400e3;
   return { ...summarize(legacy), since, perDay: days >= 1 ? round(legacy.length / days, 2) : null };
+}
+
+// Confidence grades as shown on findings, and what past findings of each grade went on to do. This is the
+// empirical side of a confidence grade: how often a High (or Medium, Low) finding's price moved at least
+// 2 pp toward the flagged side within 24 hours, with a 95% interval, once enough have been followed up.
+export const GRADES = [['High', 65], ['Medium', 40], ['Low', 0]];
+export const gradeOf = (c) => (c == null ? null : (GRADES.find(([, lo]) => c >= lo) || GRADES[GRADES.length - 1])[0]);
+export function gradeRecords(findings) {
+  const out = {};
+  for (const [label] of GRADES) {
+    const xs = findings.filter((f) => gradeOf(f.confidence) === label && f.follow && f.follow.h24 != null);
+    const hits = xs.filter((f) => (f.dir || 1) * f.follow.h24 >= 2).length;
+    const w = wilson(hits, xs.length);
+    out[label] = { n: xs.length, hits, rate: xs.length ? round(hits / xs.length, 3) : null, lo: round(w[0], 3), hi: round(w[1], 3), enough: xs.length >= 20 };
+  }
+  return out;
 }

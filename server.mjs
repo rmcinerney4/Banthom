@@ -208,6 +208,9 @@ async function diineRoute(req, res, p, url) {
   if (p === '/api/diine/opportunities') return json(req, res, 200, diine.opportunities(url.searchParams));
   if (p === '/api/diine/validation') return json(req, res, 200, diine.validation());
   if (p === '/api/diine/backtest') return json(req, res, 200, diine.backtestReport() || { markets: 0 });
+  if (p === '/api/diine/calibration') return json(req, res, 200, diine.calibrationReport() || { venues: {} });
+  if (p === '/api/diine/health') return json(req, res, 200, diine.health());
+  if (p === '/api/diine/stream') return diine.subscribe(req, res);
   let m = p.match(/^\/api\/diine\/opportunities\/([a-f0-9]{14})$/);
   if (m) { const o = diine.opportunity(m[1]); return o ? json(req, res, 200, o) : json(req, res, 404, { error: 'This opportunity is no longer current. Opportunities are re-checked every scan.' }); }
   m = p.match(/^\/api\/diine\/(markets|explain)\/(kalshi|polymarket)\/([^/]+)$/);
@@ -309,11 +312,12 @@ server.listen(PORT, () => {
   console.log(`Banthom listening on :${PORT} · data sources ${JSON.stringify(config.dataSources)}`);
   for (const v of Object.values(VENUES)) if (v.enabled) v.mod.start();
   if (matcher) matcher.start();
-  diine.start();
+  diine.start().catch((err) => console.warn(`[diine] failed to start: ${err.message}`));
 });
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {
+    diine.closeStreams();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000).unref();
   });

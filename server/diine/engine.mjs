@@ -10,8 +10,13 @@ import crypto from 'node:crypto';
 import * as M from './model.mjs';
 import * as D from './detect.mjs';
 import * as O from './opportunity.mjs';
-import { validationReport, summarize } from './validate.mjs';
+import { validationReport, summarize, gradeRecords } from './validate.mjs';
 import { createBacktest } from './backtest.mjs';
+import { createCalibration, valueOf, fairFor, costToBuy } from './calibrate.mjs';
+import { coverage, NEWS, newsHealth } from './news.mjs';
+import { createBookStream } from './polyws.mjs';
+import { briefFor } from './brief.mjs';
+import { openStore } from './store.mjs';
 import { entropyBits, logit, round } from './stats.mjs';
 
 const env = process.env;
@@ -35,6 +40,11 @@ export const CONFIG = {
   backtestFile: env.DIINE_BACKTEST_FILE || path.join(path.dirname(env.DIINE_FILE || path.join(dataDir, 'diine.json')), 'diine-backtest.json'),
   backtest: { enabled: env.DIINE_BACKTEST !== 'false', hours: int(env.DIINE_BACKTEST_HOURS, 24, 1, 24 * 14), perVenue: int(env.DIINE_BACKTEST_MARKETS, 30, 1, 200), firstDelayMs: int(env.DIINE_BACKTEST_FIRST_MINUTES, 20, 0, 24 * 60) * 60e3 },
   firstScanDelayMs: int(env.DIINE_FIRST_SCAN_SECONDS, 240, 0, 3600) * 1000,
+  newsPerCycle: NEWS.enabled ? int(env.DIINE_NEWS_PER_CYCLE, 12, 0, 100) : 0,
+  storeFile: env.DIINE_STORE_FILE || path.join(path.dirname(env.DIINE_FILE || path.join(dataDir, 'diine.json')), 'diine.sqlite'),
+  calibration: { enabled: env.DIINE_CALIBRATION !== 'false', hours: int(env.DIINE_CALIBRATION_HOURS, 24, 1, 24 * 14), perVenue: int(env.DIINE_CALIBRATION_MARKETS, 120, 10, 1000), firstDelayMs: int(env.DIINE_CALIBRATION_FIRST_MINUTES, 8, 0, 24 * 60) * 60e3 },
+  value: { minUsd24: int(env.DIINE_VALUE_MIN_USD24, 5000, 0, 1e9), perCycle: int(env.DIINE_VALUE_PER_CYCLE, 15, 0, 200) },
+  liveBooks: env.DIINE_POLY_WS !== 'false',
 };
 // Markets with less than this much uncertainty both now and a day ago (about 99¢ / 1¢) were decided
 // earlier and are left out before any data is fetched.
@@ -44,6 +54,8 @@ let H = null; // hub
 let V = null; // venue modules { kalshi: { mod, enabled }, polymarket: … }
 let matcher = null;
 let backtest = null;
+let calibration = null;
+let books = null; // live Polymarket order books
 
 const state = {
   startedAt: Date.now(),
@@ -65,7 +77,12 @@ const state = {
   sources: {},
   saveError: null,
   lastErrors: [],
-  budget: { wallets: 0, pairHistories: 0 },
+  budget: { wallets: 0, pairHistories: 0, news: 0 },
+  oppSeen: new Map(), // opportunity id -> { firstSeen, lastSeen, checks, kind, class }
+  oppHistory: [], // finished opportunities: { kind, class, minutes, endedAt }
+  inputs: new Map(), // opportunity id -> what it was evaluated from (for live re-evaluation)
+  clients: new Set(), // server-sent event streams
+  store: null,
 };
 
 function noteSource(name, err) {
@@ -86,6 +103,9 @@ function load() {
     state.findings = (raw.findings || []).filter((d) => d && d.t >= cutoff);
     state.controls = (raw.controls2 || []).filter((d) => d && d.t >= cutoff);
     for (const a of raw.assessments || []) if (a && a.id && a.model === D.MODEL_VERSION && a.scannedAt >= Date.now() - 2 * DAY) state.scanned.set(a.id, a);
+    state.oppHistory = Array.isArray(raw.oppHistory) ? raw.oppHistory.filter((h) => h && h.endedAt >= Date.now() - 30 * DAY) : [];
+    // Opportunities seen before a restart count as continuing only if the restart was within two cycles.
+    if (Array.isArray(raw.oppSeen) && raw.savedAt && Date.now() - raw.savedAt < 2 * CONFIG.scanSeconds * 1000) for (const [k, v] of raw.oppSeen) state.oppSeen.set(k, v);
     console.log(`[diine] loaded ${state.findings.length} findings, ${state.controls.length} control observations, ${state.legacy.length} legacy detections, ${state.scanned.size} recent results from ${CONFIG.file}`);
     logValidation('on file');
   } catch (err) {
@@ -99,6 +119,7 @@ function save() {
     model: D.MODEL_VERSION, savedAt: Date.now(),
     assessments: [...state.scanned.values()].filter((a) => a.cls === 'suspicious' || a.cls === 'public-info' || a.pattern === 'explained'),
     findings: state.findings.slice(-3000), controls2: state.controls.slice(-3000), legacy: state.legacy.slice(-5000),
+    oppHistory: state.oppHistory.slice(-3000), oppSeen: [...state.oppSeen.entries()],
   });
   saving = saving.then(async () => {
     await fs.promises.mkdir(path.dirname(CONFIG.file), { recursive: true });
@@ -185,14 +206,22 @@ const venueName = (v) => (v === 'kalshi' ? 'Kalshi' : 'Polymarket');
 async function walletInfo(mod, wallet, t0, cid) {
   const base = await tracked('polymarket-wallets', mod.walletBase(wallet, { research: true }));
   const prev = await mod.walletPrevActivity(wallet, t0 - 60e3, { research: true }).catch(() => null);
+  const record = mod.walletRecord ? await tracked('polymarket-wallet-record', mod.walletRecord(wallet, t0 - 60e3, { research: true })).catch(() => null) : null;
   const focus = base.recentTradeUsd > 0 && cid ? (base.byCondition[cid] || 0) / base.recentTradeUsd : null;
   const other = (base.topTrades || []).find(([c]) => c !== cid);
-  return { firstSeen: base.firstSeen, prevActivity: prev, marketsTraded: base.marketsTraded, focusShare: focus, allTimePnl: base.allTimePnl, largestOtherUsd: other ? other[1] : null, known: base.known };
+  return { firstSeen: base.firstSeen, prevActivity: prev, marketsTraded: base.marketsTraded, focusShare: focus, allTimePnl: base.allTimePnl, largestOtherUsd: other ? other[1] : null, known: base.known, record };
+}
+
+// Stage 2 news check: candidate findings and large repricings only (GDELT's one-request-per-5-seconds limit).
+const wantsNews = (r) => !!r && (((r.dims.anomaly || 0) >= 30 && (r.pick === 'retro' || r.pick === 'live')) || r.cls === 'suspicious' || (r.retro && r.retro.repricing && r.retro.repricing.strength >= 0.5));
+async function newsFor(row, result, now) {
+  const from = Math.min(result.focusTimes ? result.focusTimes.from : now, result.retro && result.retro.repricing ? result.retro.repricing.a : now) - NEWS.lookbackHours * HOUR;
+  try { return await tracked('news', coverage(row, { from: Math.max(from, now - 80 * DAY), to: now })); } catch (err) { return { error: String(err.message).slice(0, 120) }; }
 }
 
 // Fetches one market's data and classifies it. Stage 2 (wallet profiles, the paired market's prices) runs
 // only when stage 1 finds positioning worth checking, so the request budget goes where it matters.
-export async function analyze(venue, ticker, { research = true, walletBudget = 3, pairBudget = 1 } = {}) {
+export async function analyze(venue, ticker, { research = true, walletBudget = 3, pairBudget = 1, newsBudget = 0 } = {}) {
   const mod = V[venue].mod;
   const now = Date.now();
   const id = `${venue}:${ticker}`;
@@ -234,11 +263,17 @@ export async function analyze(venue, ticker, { research = true, walletBudget = 3
     pairUsed = 1;
     if (oh) { input.pair = { ...pair, pts: toPoints(ov, oh) }; src(`${venueName(ov)} price history of the matching market, hourly, 7 days`, ov === 'kalshi' ? 'https://docs.kalshi.com' : 'https://docs.polymarket.com', oh.observedAt); }
   }
-  if (walletsUsed || pairUsed) result = D.analyzeMarket(input);
+  let newsUsed = 0;
+  if (newsBudget > 0 && row && wantsNews(result)) {
+    input.news = await newsFor(row, result, now);
+    newsUsed = 1;
+    if (input.news && !input.news.error) src(`News coverage matching “${(input.news.terms || []).join(', ')}” (${NEWS.source})`, NEWS.docs, input.news.fetchedAt);
+  }
+  if (walletsUsed || pairUsed || newsUsed) result = D.analyzeMarket(input);
   const legacy = M.assess({ venue, now, trades, truncated: tr ? tr.truncated : false, candles: venue === 'kalshi' && hist ? hist.points.map((p) => ({ t: p.t, vol: p.vol })) : null, points, book, closes: (meta && meta.closes) || (row && row.closes) || null, wallets: new Map() });
   if (legacy.large && legacy.large.length > 50) legacy.large = legacy.large.slice(0, 50);
   return {
-    id, venue, ticker, now, row, meta, result, legacy, points, book, walletsUsed, pairUsed, sources, errors,
+    id, venue, ticker, now, row, meta, result, legacy, points, book, walletsUsed, pairUsed, newsUsed, sources, errors,
     pairPts: input.pair && input.pair.pts ? input.pair.pts : null, pair,
     digest: digestTrades(venue, trades || [], result, input.wallets, now), truncated: tr ? tr.truncated : null, conditionId: tr && tr.conditionId,
   };
@@ -275,14 +310,27 @@ function digestTrades(venue, trades, result, wallets, now) {
   return { count7d: trades.length, orders7d: orders.length, recent, largest, daily, walletRows, walletSet };
 }
 
-const venueUrl = (an) => {
-  const s = H.snapshotOf(an.venue);
-  const m = s.markets.get(an.ticker);
+function marketUrl(venue, ticker, meta = null) {
+  const s = H.snapshotOf(venue);
+  const m = s.markets.get(ticker);
   const e = m ? s.events.get(m.event) : null;
-  if (an.venue === 'kalshi') { const series = (e && e.series) || (an.meta && an.meta.series); return series ? `https://kalshi.com/markets/${encodeURIComponent(String(series).toLowerCase())}` : 'https://kalshi.com'; }
-  const slug = (e && e.slug) || (an.meta && an.meta.slug);
+  if (venue === 'kalshi') { const series = (e && e.series) || (meta && meta.series); return series ? `https://kalshi.com/markets/${encodeURIComponent(String(series).toLowerCase())}` : 'https://kalshi.com'; }
+  const slug = (e && e.slug) || (meta && meta.slug);
   return slug ? `https://polymarket.com/event/${encodeURIComponent(slug)}` : 'https://polymarket.com';
-};
+}
+const venueUrl = (an) => marketUrl(an.venue, an.ticker, an.meta);
+
+// The calibration model's fair value for a market at its current price, when the out-of-sample test
+// passed for its venue; otherwise null (with the reason on the Model page).
+function fairOf(venue, row, now = Date.now()) {
+  const model = calibration && calibration.model(venue);
+  if (!model || !row || row.mid == null || !row.closes) return null;
+  const hours = (row.closes - now) / HOUR;
+  const f = fairFor(model, { pCents: row.mid, hours });
+  if (!f) return null;
+  if (f.outOfDomain) return { outOfDomain: true, note: 'Outside the prices and times to close the calibration was fitted on.' };
+  return { ...f, markets: model.markets, fittedAt: model.fittedAt };
+}
 
 function compactOf(an) {
   const a = an.result;
@@ -299,6 +347,7 @@ function compactOf(an) {
     depthUsd: raw.depth, spread: raw.spread, traders: an.venue === 'polymarket' ? an.digest.walletSet.size : null, trades7d: an.digest.count7d,
     qualityParts: q.length,
     legacy: { score: an.legacy.score, signal: M.isSignal(an.legacy), types: an.legacy.types, confidence: an.legacy.confidence },
+    fair: fairOf(an.venue, an.row, an.now),
     detectedAt: null, priceAtDetection: null,
   };
   if (a.cls === 'suspicious' || a.cls === 'public-info' || a.pattern === 'explained' || a.pattern === 'unconfirmed') c.card = cardOf(an);
@@ -315,6 +364,7 @@ function cardOf(an) {
     evidence: ex ? Object.values(ex.lines).filter((l) => l.available && (l.strength || 0) >= 0.3).map((l) => ({ key: l.key, label: l.label, strength: l.strength, text: l.text })) : [],
     checks: ex ? Object.values(ex.fp).map((f) => ({ key: f.key, label: f.label, available: f.available, strength: f.strength, text: f.text })) : [],
     publicSignals: a.publicSignals, spark,
+    news: a.news && !a.news.error && a.news.query ? { terms: a.news.terms, count: a.news.count, articles: (a.news.articles || []).slice(-3) } : null,
   };
 }
 
@@ -411,14 +461,26 @@ export function validation() {
 
 // ---------------------------------------------------------------- Opportunities
 const oppId = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 14);
-const marketsOf = (rows) => rows.filter(Boolean).map((r) => ({ id: r.id, venue: r.venue, label: r.label, eventTitle: r.eventTitle, multi: r.multi, bid: r.bid, ask: r.ask, mid: r.mid, closes: r.closes, category: r.category }));
-const confidenceOf = (ev) => (ev.class === 'arbitrage' ? 'High' : ev.class === 'unconfirmed' ? (ev.booksFresh && ev.feesModeled ? 'Medium' : 'Low') : 'Low');
+const marketsOf = (rows) => rows.filter(Boolean).map((r) => ({ id: r.id, venue: r.venue, ticker: r.ticker, label: r.label, eventTitle: r.eventTitle, multi: r.multi, bid: r.bid, ask: r.ask, mid: r.mid, closes: r.closes, category: r.category, url: marketUrl(r.venue, r.ticker) }));
 
 async function feeOf(venue, ticker) {
   try { return await V[venue].mod.feeInfo(ticker); } catch { return venue === 'kalshi' ? { type: 'quadratic', multiplier: 1, estimated: true } : { rate: 0.05, exponent: 1, enabled: true, estimated: true }; }
 }
 
 function notePricing(ids, entry) { for (const id of ids) state.pricing.set(id, entry); }
+
+// One pair's opportunity from its books (used by the cycle, and again when a live book changes).
+function pairOpp(row, kb, pb, fees, now) {
+  const ev = O.evaluatePair({ ...row, status: row.status }, { kalshi: kb, polymarket: pb }, fees, { now });
+  const markets = marketsOf([row.k, row.p]);
+  const text = O.describeOpportunity(ev, { kind: 'pair', markets });
+  const id = oppId(`pair:${row.id}`);
+  const base = { markets, venues: ['kalshi', 'polymarket'], pairId: row.id, pairStatus: row.status, title: row.k.multi ? `${row.k.eventTitle}: ${row.k.label}` : row.k.eventTitle, evaluatedAt: now };
+  const o = ev.class ? { ...base, id, kind: 'pair', class: ev.class, classLabel: ev.classLabel, compatibility: ev.compatibility, priceDiffPp: ev.gapPp,
+    netUsd: ev.netUsd, capitalUsd: ev.capitalUsd, returnPct: ev.returnPct, annualizedPct: ev.annualizedPct, beatsRiskFree: ev.beatsRiskFree, lockupDays: ev.lockupDays, sets: ev.best ? ev.best.sets : 0,
+    maxLossUsd: ev.maxLossIfDifferentUsd, summary: text, risks: [...ev.reasons, ...O.RESTRICTIONS], detail: ev } : null;
+  return { ev, o, id, text };
+}
 
 async function evaluatePairOpp(p) {
   const row = H.pairRowOf(p);
@@ -435,25 +497,30 @@ async function evaluatePairOpp(p) {
     tracked('kalshi-book', V.kalshi.mod.orderbook(row.k.ticker, { research: true, depth: 20 })).catch(() => null),
     tracked('polymarket-book', V.polymarket.mod.orderbook(row.p.ticker, { research: true, depth: 20 })).catch(() => null),
   ]);
-  const ev = kb && pb ? O.evaluatePair({ ...row, status: row.status }, { kalshi: kb, polymarket: pb }, { kalshi: await feeOf('kalshi', row.k.ticker), polymarket: await feeOf('polymarket', row.p.ticker) }, { now }) : null;
   const out = [];
-  const markets = marketsOf([row.k, row.p]);
-  const base = { markets, venues: ['kalshi', 'polymarket'], pairId: row.id, pairStatus: row.status, title: row.k.multi ? `${row.k.eventTitle}: ${row.k.label}` : row.k.eventTitle, evaluatedAt: now };
-  if (ev) {
-    const text = O.describeOpportunity(ev, { kind: 'pair', markets });
-    const id = ev.class ? oppId(`pair:${row.id}`) : null;
-    notePricing([row.k.id, row.p.id], { at: now, kind: 'pair', class: ev.class, netUsd: ev.netUsd, text, oppId: id, otherVenue: true });
-    if (ev.class) {
-      out.push({ ...base, id, kind: 'pair', class: ev.class, classLabel: ev.classLabel, compatibility: ev.compatibility, priceDiffPp: ev.gapPp,
-        netUsd: ev.netUsd, capitalUsd: ev.capitalUsd, returnPct: ev.returnPct, annualizedPct: ev.annualizedPct, beatsRiskFree: ev.beatsRiskFree, lockupDays: ev.lockupDays, sets: ev.best ? ev.best.sets : 0,
-        maxLossUsd: ev.maxLossIfDifferentUsd, confidence: confidenceOf(ev), summary: text, risks: [...ev.reasons, ...O.RESTRICTIONS], detail: ev });
-    }
+  if (kb && pb) {
+    const fees = { kalshi: await feeOf('kalshi', row.k.ticker), polymarket: await feeOf('polymarket', row.p.ticker) };
+    const { o, ev, id, text } = pairOpp(row, kb, pb, fees, now);
+    notePricing([row.k.id, row.p.id], { at: now, kind: 'pair', class: ev.class, netUsd: ev.netUsd, text, oppId: ev.class ? id : null, otherVenue: true });
+    if (o) { out.push(o); state.inputs.set(id, { kind: 'pair', row, kb, pb, fees, poly: [row.p.ticker] }); }
   } else notePricing([row.k.id, row.p.id], { at: now, kind: 'pair', text: 'An order book could not be fetched, so no hedged price could be checked.' });
   if (lag && !(polarity.suspect)) {
-    out.push({ ...base, id: oppId(`lag:${row.id}`), kind: 'lag', class: 'mispricing', classLabel: O.CLASSES.mispricing, compatibility: row.status === 'verified' ? 'Verified by a reviewer as the same question' : 'Suggested from matching titles; not verified',
-      priceDiffPp: row.gap, netUsd: null, capitalUsd: null, sets: 0, confidence: 'Low', summary: O.describeOpportunity(lag, { kind: 'lag' }), risks: [...lag.reasons, 'Not a hedged trade: one leg only, so the full stake is at risk.'], detail: lag });
+    out.push({ markets: marketsOf([row.k, row.p]), venues: ['kalshi', 'polymarket'], pairId: row.id, pairStatus: row.status, title: row.k.multi ? `${row.k.eventTitle}: ${row.k.label}` : row.k.eventTitle, evaluatedAt: now,
+      id: oppId(`lag:${row.id}`), kind: 'lag', class: 'mispricing', classLabel: O.CLASSES.mispricing, compatibility: row.status === 'verified' ? 'Verified by a reviewer as the same question' : 'Suggested from matching titles; not verified',
+      priceDiffPp: row.gap, netUsd: null, capitalUsd: null, sets: 0, summary: O.describeOpportunity(lag, { kind: 'lag' }), risks: [...lag.reasons, 'Not a hedged trade: one leg only, so the full stake is at risk.'], detail: lag });
   }
   return out;
+}
+
+function basketOpp(venue, e, eventTicker, rows, bookMap, fee, now) {
+  const ev = O.evaluateBasket(e, rows, bookMap, fee, { venue, now });
+  const text = O.describeOpportunity(ev, { kind: 'basket' });
+  const id = oppId(`basket:${venue}:${eventTicker}`);
+  const o = ev.class ? { markets: marketsOf(rows), venues: [venue], eventId: `${venue}:${eventTicker}`, title: e.title, evaluatedAt: now, id, kind: 'basket', class: ev.class, classLabel: ev.classLabel, compatibility: ev.compatibility,
+    priceDiffPp: ev.sumBidsCents != null && ev.sumBidsCents > 100 ? round(ev.sumBidsCents - 100, 2) : ev.sumAsksCents != null ? round(100 - ev.sumAsksCents, 2) : null,
+    netUsd: ev.netUsd, capitalUsd: ev.capitalUsd, returnPct: ev.returnPct, annualizedPct: ev.annualizedPct, beatsRiskFree: ev.beatsRiskFree, lockupDays: ev.lockupDays, sets: ev.best ? ev.best.sets : 0,
+    maxLossUsd: ev.maxLossIfDifferentUsd, summary: text, risks: [...ev.reasons, ...O.RESTRICTIONS.slice(venue === 'kalshi' ? 1 : 0, venue === 'kalshi' ? 2 : 1)], detail: ev } : null;
+  return { ev, o, id, text };
 }
 
 async function evaluateBasketOpp(venue, eventTicker) {
@@ -463,23 +530,19 @@ async function evaluateBasketOpp(venue, eventTicker) {
   if (!e || !e.exclusive || tickers.length < 2 || tickers.length > 12) return [];
   const rows = tickers.map((t) => H.rowById(`${venue}:${t}`)).filter(Boolean);
   if (rows.length !== tickers.length) return [];
-  const books = {};
+  const bookMap = {};
   for (const r of rows) {
     const b = await tracked(`${venue}-book`, V[venue].mod.orderbook(r.ticker, { research: true, depth: 20 })).catch(() => null);
     if (!b) return [];
-    books[r.id] = b;
+    bookMap[r.id] = b;
   }
   const fee = await feeOf(venue, rows[0].ticker);
   const now = Date.now();
-  const ev = O.evaluateBasket(e, rows, books, fee, { venue, now });
-  const text = O.describeOpportunity(ev, { kind: 'basket' });
-  const id = ev.class ? oppId(`basket:${venue}:${eventTicker}`) : null;
-  notePricing(rows.map((r) => r.id), { at: now, kind: 'basket', class: ev.class, netUsd: ev.netUsd, text, oppId: id });
-  if (!ev.class) return [];
-  return [{ markets: marketsOf(rows), venues: [venue], eventId: `${venue}:${eventTicker}`, title: e.title, evaluatedAt: now, id, kind: 'basket', class: ev.class, classLabel: ev.classLabel, compatibility: ev.compatibility,
-    priceDiffPp: ev.sumBidsCents != null && ev.sumBidsCents > 100 ? round(ev.sumBidsCents - 100, 2) : ev.sumAsksCents != null ? round(100 - ev.sumAsksCents, 2) : null,
-    netUsd: ev.netUsd, capitalUsd: ev.capitalUsd, returnPct: ev.returnPct, annualizedPct: ev.annualizedPct, beatsRiskFree: ev.beatsRiskFree, lockupDays: ev.lockupDays, sets: ev.best ? ev.best.sets : 0,
-    maxLossUsd: ev.maxLossIfDifferentUsd, confidence: confidenceOf(ev), summary: text, risks: [...ev.reasons, ...O.RESTRICTIONS.slice(venue === 'kalshi' ? 1 : 0, venue === 'kalshi' ? 2 : 1)], detail: ev }];
+  const { ev, o, id, text } = basketOpp(venue, e, eventTicker, rows, bookMap, fee, now);
+  notePricing(rows.map((r) => r.id), { at: now, kind: 'basket', class: ev.class, netUsd: ev.netUsd, text, oppId: ev.class ? id : null });
+  if (!o) return [];
+  state.inputs.set(id, { kind: 'basket', venue, e, eventTicker, rows, books: bookMap, fee, poly: venue === 'polymarket' ? rows.map((r) => r.ticker) : [] });
+  return [o];
 }
 
 // Screens exclusive events on top-of-book prices before fetching any order book.
@@ -505,6 +568,86 @@ function basketCandidates(venue, n) {
     if (edge > 0.5) out.push({ et, edge });
   }
   return out.sort((a, b) => b.edge - a.edge).slice(0, n).map((x) => x.et);
+}
+
+// Directional value: only for a venue whose calibration passed both out-of-sample tests (fair values beat
+// the price, and simulated bets made money after costs). Screens liquid markets on the point estimate,
+// then checks the best few with the order book and the model's full uncertainty.
+function calibrationSummary(venue) {
+  const rep = calibration ? calibration.report().venues[venue] : null;
+  if (!rep || !rep.oos) return null;
+  return { markets: rep.markets, oosMarkets: rep.oos.markets, brierMarket: rep.oos.brier.market, brierModel: rep.oos.brier.model, meanReturn: rep.returns ? rep.returns.meanReturn : null, returnsLo: rep.returns ? rep.returns.lo : null, returnsHi: rep.returns ? rep.returns.hi : null, bets: rep.returns ? rep.returns.bets : 0 };
+}
+async function valueOpportunities(venue) {
+  const model = calibration && calibration.model(venue);
+  if (!model || !CONFIG.value.perCycle || !calibration.status().value[venue]) return [];
+  const s = H.snapshotOf(venue);
+  const now = Date.now();
+  const screened = [];
+  for (const m of s.markets.values()) {
+    if (m.halt || m.mid == null || m.bid == null || m.ask == null || !m.closes) continue;
+    const usd = H.usd24(venue, m);
+    if (usd == null || usd < CONFIG.value.minUsd24) continue;
+    // Cheap screen on the point estimate and its interval; the Monte Carlo check runs on the few that pass.
+    const f = fairFor(model, { pCents: m.mid, hours: (m.closes - now) / HOUR });
+    if (!f || f.outOfDomain) continue;
+    const cat = H.categoryOf(s.events.get(m.event));
+    const yes = costToBuy(venue, 'yes', { p: m.mid, bid: m.bid, ask: m.ask, category: cat });
+    const no = costToBuy(venue, 'no', { p: m.mid, bid: m.bid, ask: m.ask, category: cat });
+    const edgeLo = Math.max(f.lo - yes.total, 100 - f.hi - no.total);
+    if (edgeLo > 0) screened.push({ m, score: edgeLo * Math.log10(usd) });
+  }
+  const out = [];
+  for (const { m } of screened.sort((a, b) => b.score - a.score).slice(0, CONFIG.value.perCycle)) {
+    const row = H.rowById(`${venue}:${m.ticker}`);
+    if (!row) continue;
+    const fee = await feeOf(venue, m.ticker);
+    const book = await tracked(`${venue}-book`, V[venue].mod.orderbook(m.ticker, { research: true, depth: 20 })).catch(() => null);
+    const bid = book && book.bids[0] ? book.bids[0].price : row.bid;
+    const ask = book && book.asks[0] ? book.asks[0].price : row.ask;
+    const v = valueOf(model, { venue, pCents: row.mid, bid, ask, hours: (row.closes - now) / HOUR, category: row.category, fee: venue === 'kalshi' ? fee : (fee && !fee.estimated ? fee : null) });
+    if (!v || !(v.edgeLo > 0)) continue;
+    const levels = book ? O.levelsToBuy(book, v.side) : [];
+    const near = levels.filter((l) => l.price <= levels[0].price + 1);
+    const depthUsd = near.length ? round(near.reduce((a, l) => a + (l.size * l.price) / 100, 0), 0) : null;
+    const id = oppId(`value:${row.id}`);
+    out.push({ id, kind: 'value', class: 'value', classLabel: O.CLASSES.value, markets: marketsOf([row]), venues: [venue], title: row.multi ? `${row.eventTitle}: ${row.label}` : row.eventTitle || row.label, evaluatedAt: now,
+      side: v.side, value: v, calibration: calibrationSummary(venue), netUsd: null, capitalUsd: null, returnPct: v.returnPct, annualizedPct: null, beatsRiskFree: null,
+      lockupDays: round((row.closes - now) / DAY, 1), sets: 0, priceDiffPp: round(v.fair.q - row.mid, 1), compatibility: 'One market: a directional position, not a hedge.',
+      depthUsd, depthText: depthUsd != null ? `About $${depthUsd.toLocaleString('en-US')} of ${v.side === 'yes' ? 'Yes' : 'No'} available within 1¢ of the best price.` : 'Order book not read.',
+      summary: `The calibration model puts ${v.side === 'yes' ? 'Yes' : 'No'} at ${v.side === 'yes' ? v.fair.q : round(100 - v.fair.q, 2)}¢ fair value against ${v.costCents}¢ to buy after the fee: a modeled edge of ${v.edgeCents}¢ per contract (90% ${v.edgeLo}¢ to ${v.edgeHi}¢). Directional and statistical: the full stake is at risk.`,
+      risks: venue === 'polymarket' ? [O.RESTRICTIONS[0]] : [O.RESTRICTIONS[1]], detail: { value: v } });
+    state.inputs.set(id, { kind: 'value', venue, row, book });
+  }
+  return out;
+}
+
+// Opportunity records over time: when each was first seen, how many checks it survived, and, once gone,
+// how long it lasted (for the time-sensitivity line of each brief).
+function noteSeen(next, now) {
+  for (const [id, o] of next) {
+    const s = state.oppSeen.get(id);
+    if (s && s.class === o.class) { s.lastSeen = now; s.checks++; } else state.oppSeen.set(id, { firstSeen: now, lastSeen: now, checks: 1, kind: o.kind, class: o.class });
+  }
+  for (const [id, s] of state.oppSeen) {
+    if (next.has(id)) continue;
+    // Lasted from first to last sighting, plus half a cycle (it ended at some point before the next check).
+    state.oppHistory.push({ kind: s.kind, class: s.class, minutes: round((s.lastSeen - s.firstSeen) / 60e3 + CONFIG.scanSeconds / 120, 1), checks: s.checks, endedAt: now });
+    state.oppSeen.delete(id);
+  }
+  state.oppHistory = state.oppHistory.slice(-3000);
+  for (const id of [...state.inputs.keys()]) if (!next.has(id)) state.inputs.delete(id);
+}
+
+function bookAgesOf(id, now) {
+  const inp = state.inputs.get(id);
+  if (!inp) return [];
+  const bs = inp.kind === 'pair' ? [inp.kb, inp.pb] : inp.kind === 'basket' ? Object.values(inp.books) : [inp.book];
+  return bs.filter(Boolean).map((b) => (now - b.observedAt) / 1000);
+}
+function withBrief(o, now = Date.now()) {
+  const brief = briefFor(o, { now, seen: state.oppSeen.get(o.id), history: state.oppHistory, bookAges: bookAgesOf(o.id, now) });
+  return { ...o, confidence: brief.confidence.label, brief };
 }
 
 // Every verified pair, the most active suggested pairs, and the pairs and outcome sets of this cycle's
@@ -533,11 +676,93 @@ async function opportunityPass(findingIds) {
     for (const et of new Set([...linked, ...basketCandidates(venue, CONFIG.basketsPerCycle)])) {
       try { add(await evaluateBasketOpp(venue, et)); } catch (err) { state.lastErrors.push({ at: Date.now(), where: `event ${et}`, message: err.message }); }
     }
+    try { add(await valueOpportunities(venue)); } catch (err) { state.lastErrors.push({ at: Date.now(), where: `value ${venue}`, message: err.message }); }
   }
+  const now = Date.now();
+  noteSeen(next, now);
   state.opportunities = next;
-  state.lastOpportunityAt = Date.now();
-  for (const [id, p] of state.pricing) if (Date.now() - p.at > 6 * HOUR) state.pricing.delete(id);
+  state.lastOpportunityAt = now;
+  for (const [id, p] of state.pricing) if (now - p.at > 6 * HOUR) state.pricing.delete(id);
   state.lastErrors = state.lastErrors.slice(-20);
+  await subscribeLiveBooks().catch((err) => state.lastErrors.push({ at: Date.now(), where: 'live books', message: err.message }));
+}
+
+// ---------------------------------------------------------------- Live books (Polymarket WebSocket)
+const tokenOf = new Map(); // polymarket market id -> Yes token
+const byToken = new Map(); // token -> opportunity ids
+async function subscribeLiveBooks() {
+  if (!books || !V.polymarket || !V.polymarket.enabled) return;
+  byToken.clear();
+  for (const [id, inp] of state.inputs) {
+    const o = state.opportunities.get(id);
+    if (!o || !inp.poly || !inp.poly.length || (o.class !== 'arbitrage' && o.class !== 'unconfirmed')) continue;
+    for (const t of inp.poly) {
+      if (!tokenOf.has(t)) { try { tokenOf.set(t, await V.polymarket.mod.yesTokenOf(t)); } catch { continue; } }
+      const tok = tokenOf.get(t);
+      if (!tok) continue;
+      const l = byToken.get(tok) || [];
+      l.push(id);
+      byToken.set(tok, l);
+    }
+  }
+  while (tokenOf.size > 2000) tokenOf.delete(tokenOf.keys().next().value);
+  books.setAssets([...byToken.keys()]);
+}
+
+const lastLive = new Map();
+function onLiveBook(token) {
+  const ids = byToken.get(token) || [];
+  const now = Date.now();
+  for (const id of ids) {
+    if (now - (lastLive.get(id) || 0) < 2000) continue;
+    lastLive.set(id, now);
+    const inp = state.inputs.get(id);
+    const prev = state.opportunities.get(id);
+    if (!inp || !prev) continue;
+    try {
+      let res = null;
+      if (inp.kind === 'pair') {
+        const pb = books.book(token);
+        if (!pb) continue;
+        inp.pb = pb;
+        res = pairOpp(inp.row, inp.kb, pb, inp.fees, now);
+      } else if (inp.kind === 'basket') {
+        const row = inp.rows.find((r) => tokenOf.get(r.ticker) === token);
+        const b = row && books.book(token);
+        if (!b) continue;
+        inp.books[row.id] = b;
+        res = basketOpp(inp.venue, inp.e, inp.eventTicker, inp.rows, inp.books, inp.fee, now);
+      }
+      if (!res) continue;
+      const o = res.o || { ...prev, class: prev.class, gone: true };
+      const changed = !res.o || res.o.class !== prev.class || res.o.netUsd !== prev.netUsd;
+      state.opportunities.set(id, { ...o, live: { at: now, source: 'Polymarket WebSocket', gone: !res.o }, evaluatedAt: res.o ? now : prev.evaluatedAt });
+      if (changed) broadcast('opportunity', { id, class: res.o ? res.o.class : null, netUsd: res.o ? res.o.netUsd : null, at: now });
+    } catch (err) { state.lastErrors.push({ at: now, where: `live ${id}`, message: err.message }); }
+  }
+}
+
+// ---------------------------------------------------------------- Server-sent events
+// The site listens on /api/diine/stream and refreshes when a cycle finishes or a live book changes an
+// opportunity, instead of waiting for its next poll.
+export function subscribe(req, res) {
+  if (state.clients.size >= 200) { res.writeHead(503, { 'content-type': 'text/plain' }); res.end('Too many live connections'); return; }
+  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  res.write(`retry: 10000\nevent: hello\ndata: ${JSON.stringify({ cycle: state.cycle, lastScanAt: state.lastScanAt, live: books ? books.status().connected : false })}\n\n`);
+  state.clients.add(res);
+  const hb = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* closed */ } }, 25000);
+  const done = () => { clearInterval(hb); state.clients.delete(res); };
+  req.on('close', done);
+  res.on('error', done);
+}
+export function closeStreams() {
+  for (const c of state.clients) { try { c.end(); } catch { /* already closed */ } }
+  state.clients.clear();
+  if (books) books.stop();
+}
+function broadcast(type, data) {
+  const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const c of state.clients) { try { c.write(msg); } catch { state.clients.delete(c); } }
 }
 
 // ---------------------------------------------------------------- Cycle
@@ -545,9 +770,10 @@ async function scanVenue(venue) {
   const list = candidates(venue, CONFIG.perCycle[venue]);
   for (const c of list) {
     try {
-      const an = await analyze(venue, c.ticker, { research: true, walletBudget: Math.min(3, Math.max(0, CONFIG.walletsPerCycle - state.budget.wallets)), pairBudget: state.budget.pairHistories < CONFIG.pairHistoriesPerCycle ? 1 : 0 });
+      const an = await analyze(venue, c.ticker, { research: true, walletBudget: Math.min(3, Math.max(0, CONFIG.walletsPerCycle - state.budget.wallets)), pairBudget: state.budget.pairHistories < CONFIG.pairHistoriesPerCycle ? 1 : 0, newsBudget: state.budget.news < CONFIG.newsPerCycle ? 1 : 0 });
       state.budget.wallets += an.walletsUsed;
       state.budget.pairHistories += an.pairUsed;
+      state.budget.news += an.newsUsed;
       const prev = state.scanned.get(an.id);
       const comp = compactOf(an);
       comp.reason = c.reason;
@@ -565,7 +791,7 @@ async function cycle() {
   if (state.running) return;
   state.running = true;
   const t0 = Date.now();
-  state.budget = { wallets: 0, pairHistories: 0 };
+  state.budget = { wallets: 0, pairHistories: 0, news: 0 };
   try {
     rebuildPopulation();
     const venues = H.enabledVenues().filter((v) => CONFIG.perCycle[v] > 0);
@@ -590,8 +816,9 @@ async function cycle() {
     for (const o of state.opportunities.values()) byClass[o.class] = (byClass[o.class] || 0) + 1;
     const legacySignals = [...state.scanned.values()].filter((a) => a.legacy && a.legacy.signal).length;
     const setAside = [...state.scanned.values()].filter((a) => a.pattern === 'explained' || a.pattern === 'unconfirmed').length;
-    console.log(`[diine] cycle ${state.cycle}: scanned ${venues.map((v, i) => `${counts[i]} ${v}`).join(', ')} in ${(state.lastScanMs / 1000).toFixed(0)}s; model ${D.MODEL_VERSION}: ${JSON.stringify(by)}, ${setAside} set aside; legacy model would show ${legacySignals} signals; opportunities ${JSON.stringify(byClass)}; ${state.mismatched.length} mismatched pairs; excluded ${JSON.stringify(state.excluded)}; wallets ${state.budget.wallets}, pair histories ${state.budget.pairHistories}`);
+    console.log(`[diine] cycle ${state.cycle}: scanned ${venues.map((v, i) => `${counts[i]} ${v}`).join(', ')} in ${(state.lastScanMs / 1000).toFixed(0)}s; model ${D.MODEL_VERSION}: ${JSON.stringify(by)}, ${setAside} set aside; legacy model would show ${legacySignals} signals; opportunities ${JSON.stringify(byClass)}; ${state.mismatched.length} mismatched pairs; excluded ${JSON.stringify(state.excluded)}; wallets ${state.budget.wallets}, pair histories ${state.budget.pairHistories}, news ${state.budget.news}; live books ${books ? `${books.status().connected ? 'connected' : 'off'} (${books.status().assets} tokens)` : 'off'}; rss ${Math.round(process.memoryUsage().rss / 1048576)} MB`);
     if (state.cycle % 6 === 1) logValidation(`cycle ${state.cycle}`);
+    broadcast('cycle', { cycle: state.cycle, lastScanAt: state.lastScanAt, classes: by, opportunities: byClass });
   } catch (err) {
     state.lastErrors.push({ at: Date.now(), where: 'cycle', message: err.message });
     console.warn(`[diine] cycle failed: ${err.message}`);
@@ -607,9 +834,17 @@ export function init(hub, venues, pairFinder) {
   matcher = pairFinder;
   backtest = createBacktest({ venues, file: CONFIG.backtestFile, perVenue: CONFIG.backtest.perVenue });
 }
-export function start() {
+// Opens the store and builds the calibration from what it holds (before the first scan uses it).
+export async function prepare() {
+  if (calibration) return;
+  state.store = CONFIG.enabled ? await openStore(CONFIG.storeFile) : { ok: false };
+  calibration = createCalibration({ venues: V, store: state.store, file: CONFIG.storeFile.replace(/\.sqlite$/, '') + '-calibration.json', perVenue: CONFIG.calibration.perVenue });
+  if (CONFIG.liveBooks && V.polymarket && V.polymarket.enabled && globalThis.WebSocket) books = createBookStream({ onChange: onLiveBook });
+}
+export async function start() {
   if (started || !CONFIG.enabled) return;
   started = true;
+  await prepare();
   load();
   console.log(`[diine] scanner on (model ${D.MODEL_VERSION}): every ${CONFIG.scanSeconds}s, up to ${CONFIG.perCycle.kalshi} Kalshi and ${CONFIG.perCycle.polymarket} Polymarket markets per cycle; history in ${CONFIG.file}; backtest ${CONFIG.backtest.enabled ? `every ${CONFIG.backtest.hours} h` : 'off'}`);
   (async () => {
@@ -623,6 +858,17 @@ export function start() {
       await sleep(Math.max(30e3, CONFIG.scanSeconds * 1000 - (Date.now() - t)));
     }
   })();
+  if (CONFIG.calibration.enabled) {
+    (async () => {
+      const st = calibration.status();
+      const due = st.lastRunAt ? Math.max(0, st.lastRunAt + CONFIG.calibration.hours * HOUR - Date.now()) : 0;
+      await sleep(Math.max(CONFIG.calibration.firstDelayMs, due));
+      for (;;) {
+        await calibration.run();
+        await sleep(CONFIG.calibration.hours * HOUR);
+      }
+    })();
+  }
   if (CONFIG.backtest.enabled) {
     (async () => {
       const st = backtest.status();
@@ -643,7 +889,7 @@ export function status() {
   let explained = 0;
   let legacySignals = 0;
   for (const a of state.scanned.values()) { byClass[a.cls] = (byClass[a.cls] || 0) + 1; if (a.pattern === 'explained') explained++; if (a.legacy && a.legacy.signal) legacySignals++; }
-  const opp = { arbitrage: 0, unconfirmed: 0, mispricing: 0 };
+  const opp = { arbitrage: 0, unconfirmed: 0, mispricing: 0, value: 0 };
   for (const o of state.opportunities.values()) opp[o.class] = (opp[o.class] || 0) + 1;
   const collectorsReady = H.enabledVenues().every((v) => H.snapshotOf(v).lastPassAt);
   const stale = state.lastScanAt && Date.now() - state.lastScanAt > 3 * CONFIG.scanSeconds * 1000;
@@ -660,6 +906,9 @@ export function status() {
     opportunities: opp, mismatchedPairs: state.mismatched.length, lastOpportunityAt: state.lastOpportunityAt,
     findingsOnFile: state.findings.length, legacyOnFile: state.legacy.length, saveError: state.saveError,
     backtest: backtest ? backtest.status() : null,
+    calibration: calibration ? calibration.status() : null,
+    liveBooks: books ? { connected: books.status().connected, tokens: books.status().assets } : null,
+    news: { enabled: NEWS.enabled && CONFIG.newsPerCycle > 0, perCycle: CONFIG.newsPerCycle, ok: newsHealth.ok, errors: newsHealth.errors, pausedUntil: newsHealth.pausedUntil > Date.now() ? newsHealth.pausedUntil : null },
     sources: state.sources, recentErrors: state.lastErrors.slice(-5),
     config: { scanSeconds: CONFIG.scanSeconds, perCycle: CONFIG.perCycle, minUsd24: CONFIG.minUsd24, riskFreePct: round(O.RISK_FREE * 100, 2), policy: D.POLICY },
     lines: D.LINE_INFO, classesInfo: D.CLASSES, patterns: D.PATTERNS,
@@ -677,7 +926,7 @@ export function findings(params) {
   const sus = all.filter((a) => a.cls === 'suspicious').sort((a, b) => (b.dims.priority || 0) - (a.dims.priority || 0)).map(withPricing);
   const pub = all.filter((a) => a.cls === 'public-info' && a.pattern !== 'explained').sort((a, b) => (b.dims.priority || 0) - (a.dims.priority || 0)).slice(0, 12).map(withPricing);
   const explained = all.filter((a) => a.pattern === 'explained' || a.pattern === 'unconfirmed').sort((a, b) => (b.dims.anomaly || 0) - (a.dims.anomaly || 0)).slice(0, 12).map(withPricing);
-  return { status: status(), suspicious: sus, publicInfo: pub, setAside: explained };
+  return { status: status(), suspicious: sus, publicInfo: pub, setAside: explained, gradeRecords: gradeRecords(state.findings) };
 }
 
 const num = (v) => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null);
@@ -734,7 +983,7 @@ export async function market(venue, ticker, { refresh = false } = {}) {
   if (!an || Date.now() - an.now > maxAge) {
     if (!pending.has(id)) {
       if (maxAge === 0) lastForced.set(id, Date.now());
-      pending.set(id, analyze(venue, ticker, { research: false, walletBudget: 4, pairBudget: 1 }).finally(() => pending.delete(id)));
+      pending.set(id, analyze(venue, ticker, { research: false, walletBudget: 4, pairBudget: 1, newsBudget: 1 }).finally(() => pending.delete(id)));
     }
     an = await pending.get(id);
     const prev = state.scanned.get(id);
@@ -776,7 +1025,8 @@ function present(an) {
   const { card, ...compact } = comp;
   return {
     id: an.id, venue: an.venue, ticker: an.ticker, analyzedAt: an.now, row: an.row, conditionId: an.conditionId || null, url: comp.url,
-    finding: { ...compact, summary: a.summary, risks: a.risks, prices: a.prices, parts: a.parts, state: a.state, publicSignals: a.publicSignals, pick: a.pick },
+    finding: { ...compact, summary: a.summary, risks: a.risks, prices: a.prices, parts: a.parts, state: a.state, publicSignals: a.publicSignals, pick: a.pick, fair: fairOf(an.venue, an.row, Date.now()) },
+    news: a.news || null,
     analysis: { retro: a.retro, live: a.live, repricings: a.repricings, repricingThreshold: a.repricingThreshold, counts: a.counts },
     legacy: { score: an.legacy.score, confidence: an.legacy.confidence, signal: M.isSignal(an.legacy), types: an.legacy.types, contributions: an.legacy.contributions.slice(0, 5) },
     trades: { count7d: dg.count7d, orders7d: dg.orders7d, truncated: an.truncated, recent: dg.recent, largest: dg.largest, daily: dg.daily },
@@ -790,7 +1040,7 @@ function present(an) {
     timeline,
     sources: an.sources,
     errors: an.errors,
-    newsSource: null,
+    newsSource: a.news ? { label: NEWS.source, url: NEWS.docs } : null,
   };
 }
 const fmt$ = (n) => (n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}K` : `$${Math.round(n)}`);
@@ -815,11 +1065,38 @@ export function opportunities(params) {
     && (!venue || venue === 'all' || o.venues.includes(venue))
     && (!marketId || o.markets.some((m) => m.id === marketId))
     && (!q || `${o.title} ${o.markets.map((m) => `${m.eventTitle} ${m.label}`).join(' ')}`.toLowerCase().includes(q)));
-  const rank = { arbitrage: 0, unconfirmed: 1, mispricing: 2 };
-  rows.sort((a, b) => rank[a.class] - rank[b.class] || (b.netUsd ?? -1) - (a.netUsd ?? -1) || Math.abs(b.priceDiffPp ?? 0) - Math.abs(a.priceDiffPp ?? 0));
-  return { status: status(), matched: rows.length, rows: rows.slice(0, 300).map(({ detail, ...o }) => o), classes: O.CLASSES, mismatched: state.mismatched.slice(0, 50), riskFreePct: round(O.RISK_FREE * 100, 2) };
+  const rank = { arbitrage: 0, unconfirmed: 1, value: 2, mispricing: 3 };
+  rows.sort((a, b) => rank[a.class] - rank[b.class] || (b.netUsd ?? -1) - (a.netUsd ?? -1) || (b.value ? b.value.edgeCents : 0) - (a.value ? a.value.edgeCents : 0) || Math.abs(b.priceDiffPp ?? 0) - Math.abs(a.priceDiffPp ?? 0));
+  const now = Date.now();
+  return { status: status(), matched: rows.length, rows: rows.slice(0, 300).map((o) => { const { detail, ...rest } = withBrief(o, now); return rest; }), classes: O.CLASSES, mismatched: state.mismatched.slice(0, 50), riskFreePct: round(O.RISK_FREE * 100, 2),
+    calibration: calibration ? calibration.status() : null, lifetimes: lifetimeTable() };
 }
-export const opportunity = (id) => state.opportunities.get(id) || null;
+export const opportunity = (id) => { const o = state.opportunities.get(id); return o ? withBrief(o) : null; };
+function lifetimeTable() {
+  const out = {};
+  for (const h of state.oppHistory) { const k = `${h.kind}:${h.class}`; (out[k] || (out[k] = [])).push(h.minutes); }
+  return Object.fromEntries(Object.entries(out).map(([k, xs]) => { xs.sort((a, b) => a - b); return [k, { n: xs.length, median: xs.length >= 5 ? xs[xs.length >> 1] : null }]; }));
+}
+export const calibrationReport = () => (calibration ? calibration.report() : null);
+export const runCalibration = () => (calibration ? calibration.run() : null);
+
+// Operational health: every source DIINE reads, the live streams, the store and the jobs.
+export function health() {
+  const mem = process.memoryUsage();
+  return {
+    at: Date.now(), node: process.version, uptimeSeconds: Math.round(process.uptime()),
+    memory: { rssMb: Math.round(mem.rss / 1048576), heapUsedMb: Math.round(mem.heapUsed / 1048576) },
+    cycle: { n: state.cycle, running: state.running, lastScanAt: state.lastScanAt, lastScanSeconds: state.lastScanMs == null ? null : Math.round(state.lastScanMs / 1000) },
+    sources: Object.fromEntries(Object.entries(state.sources).map(([k, v]) => [k, { ...v, errorRate: v.ok + v.errors ? round(v.errors / (v.ok + v.errors), 3) : null }])),
+    news: { ...newsHealth, enabled: NEWS.enabled, source: NEWS.source },
+    liveBooks: books ? books.status() : { enabled: false, reason: !CONFIG.liveBooks ? 'Switched off (DIINE_POLY_WS=false).' : 'Needs Node’s built-in WebSocket client.' },
+    stream: { clients: state.clients.size },
+    store: state.store ? (state.store.ok ? { ok: true, kind: 'sqlite', ...state.store.stats() } : { ok: false, kind: 'json', reason: state.store.reason || null }) : null,
+    calibration: calibration ? calibration.status() : null,
+    backtest: backtest ? backtest.status() : null,
+    saveError: state.saveError, recentErrors: state.lastErrors.slice(-10),
+  };
+}
 export const backtestReport = () => (backtest ? backtest.report() : null);
 
 // Test hooks: run one cycle, or one backtest, now.

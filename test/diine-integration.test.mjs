@@ -24,7 +24,8 @@ before(async () => {
   const env = {
     ...process.env, PORT: String(sp), REVIEW_KEY: 'test', REVIEWS_FILE: path.join(dir, 'reviews.json'),
     KALSHI_API_BASE: `http://127.0.0.1:${kp}/trade-api/v2`, POLYMARKET_GAMMA_BASE: `http://127.0.0.1:${pp}`, POLYMARKET_CLOB_BASE: `http://127.0.0.1:${pp}`, POLYMARKET_DATA_BASE: `http://127.0.0.1:${pp}`,
-    DIINE_FIRST_SCAN_SECONDS: '0', DIINE_KALSHI_SPACING_MS: '200', DIINE_POLYMARKET_SPACING_MS: '50', DIINE_BACKTEST_FIRST_MINUTES: '0',
+    DIINE_FIRST_SCAN_SECONDS: '0', DIINE_KALSHI_SPACING_MS: '200', DIINE_POLYMARKET_SPACING_MS: '50', DIINE_BACKTEST_FIRST_MINUTES: '0', DIINE_CALIBRATION_FIRST_MINUTES: '0',
+    DIINE_NEWS_BASE: `http://127.0.0.1:${pp}/gdelt`, DIINE_NEWS_SPACING_MS: '1000', DIINE_POLY_WS_URL: `ws://127.0.0.1:${pp}/ws/market`, DIINE_STORE_FILE: path.join(dir, 'diine.sqlite'),
     ANTHROPIC_API_KEY: 'test-key', DIINE_HOSTS: 'diine.example.test', BANTHOM_URL: 'https://banthom.example.test', ANTHROPIC_BASE_URL: `http://127.0.0.1:${pp}`,
   };
   const server = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], { env, cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -33,9 +34,13 @@ before(async () => {
   server.stdout.on('data', (d) => { log += d; });
   server.stderr.on('data', (d) => { log += d; });
   base = `http://127.0.0.1:${sp}`;
-  for (let i = 0; i < 160 && !(/\[diine\] cycle 1/.test(log) && /\[diine\] backtest/.test(log)); i++) await sleep(500);
+  for (let i = 0; i < 200 && !(/\[diine\] cycle 1/.test(log) && /\[diine\] backtest/.test(log) && /\[diine\] calibration/.test(log)); i++) await sleep(500);
   assert.match(log, /\[diine\] cycle 1/, `DIINE never finished a cycle:\n${log}`);
   assert.match(log, /\[diine\] backtest: replayed 2/, `The backtest never ran:\n${log}`);
+  assert.match(log, /\[diine\] calibration: sampled 2 resolved markets/, `The calibration never ran:\n${log}`);
+  assert.match(log, /\[diine\] store: SQLite/, `The store didn't open:\n${log}`);
+  assert.doesNotMatch(log, /ExperimentalWarning/, 'the node:sqlite warning is kept out of the logs');
+  await sleep(1500); // let the live book stream deliver its first update
 });
 after(() => { for (const p of procs) p.kill(); });
 
@@ -43,7 +48,7 @@ test('status reports monitoring, classes, exclusions and the backtest', async ()
   const { status, body } = await get('/api/diine/status');
   assert.equal(status, 200);
   assert.equal(body.monitoring, 'monitoring');
-  assert.equal(body.model, '0.2.0');
+  assert.equal(body.model, '0.3.0');
   assert.equal(body.trackedMarkets.kalshi, 5);
   assert.equal(body.trackedMarkets.polymarket, 9);
   assert.equal(body.classes.suspicious, 2);
@@ -97,8 +102,19 @@ test('market analysis carries every finding field, evidence and sources, never p
   assert.ok(retro.top.profile && retro.top.profile.ageDays <= 3, 'the wallet behind the position was profiled');
   assert.ok(body.history.bands.some((b) => b.tone === 'move') && body.history.markers.some((m) => m.kind === 'trade'));
   assert.ok(body.legacy && typeof body.legacy.score === 'number');
-  assert.equal(body.newsSource, null);
   assert.ok(body.sources.length >= 3);
+  // News timing: coverage came only after the positions, so it doesn't explain them.
+  assert.ok(body.news && body.news.terms.includes('Apple') && body.news.articles.length >= 3, 'matching articles are listed');
+  const nf = retro.fp.newsFirst;
+  assert.ok(nf.available && nf.strength === 0 && /after the positions began/.test(nf.text), nf.text);
+  assert.ok(body.newsSource && /GDELT/.test(body.newsSource.label));
+  assert.ok(body.sources.some((x) => /GDELT/.test(x.label)));
+});
+
+test('news before a move counts as public information', async () => {
+  const { body } = await get('/api/diine/markets/polymarket/1001');
+  assert.ok(body.news && body.news.articles.some((a) => /Senate confirms Fed chair/.test(a.title)), JSON.stringify(body.news));
+  assert.notEqual(body.finding.cls, 'suspicious');
 });
 
 test('opportunities: classes renamed, summaries written, related-signal noise gone', async () => {
@@ -115,8 +131,59 @@ test('opportunities: classes renamed, summaries written, related-signal noise go
   assert.equal(legacyName.body.matched, body.rows.filter((o) => o.class === 'unconfirmed').length, 'old class names still filter');
   const one = await get(`/api/diine/opportunities/${pair.id}`);
   assert.equal(one.status, 200);
-  assert.equal(one.body.detail.best.sets, 400);
-  assert.equal(one.body.detail.best.feesUsd, 13.71);
+  assert.ok(one.body.detail.best.sets >= 400);
+  // Every opportunity carries a brief: what, why, money, liquidity, confidence checks, time, steps, links.
+  for (const o of body.rows) {
+    const b = o.brief;
+    assert.ok(b && b.what && b.why && b.steps.length >= 2 && b.confidence.checks.length >= 1 && b.time.text, `brief for ${o.kind}`);
+    assert.match(b.confidence.basis, /not a probability/);
+    assert.ok(['High', 'Medium', 'Low'].includes(b.time.urgency));
+    assert.ok(o.markets.every((m) => /^https:\/\//.test(m.url)), 'every market links to its venue');
+  }
+  assert.equal(pair.brief.confidence.checks.find((c) => /verified/.test(c.text)).ok, false);
+  assert.ok(pair.brief.steps.some((x) => /thinner leg first/.test(x)));
+  assert.ok(pair.brief.liquidity.sets >= 400 && pair.brief.net.perSetCents < 100);
+  // No directional value opportunities without a calibration that passed its out-of-sample tests.
+  assert.ok(!body.rows.some((o) => o.class === 'value'));
+});
+
+test('the Polymarket leg of an opportunity follows the live book stream', async () => {
+  const h = await get('/api/diine/health');
+  assert.equal(h.status, 200);
+  assert.equal(h.body.liveBooks.connected, true, JSON.stringify(h.body.liveBooks));
+  assert.ok(h.body.liveBooks.messages >= 1 && h.body.liveBooks.books >= 1);
+  const { body } = await get('/api/diine/opportunities');
+  const pair = body.rows.find((o) => o.kind === 'pair');
+  assert.ok(pair.live && pair.live.source === 'Polymarket WebSocket', 'the pair was re-evaluated from the live book');
+});
+
+test('calibration: samples from resolved markets, gates closed with reasons', async () => {
+  const { status, body } = await get('/api/diine/calibration');
+  assert.equal(status, 200);
+  for (const v of ['kalshi', 'polymarket']) {
+    const r = body.venues[v];
+    assert.ok(r && r.samples >= 2, `${v} samples`);
+    assert.equal(r.gate.fairValue, false);
+    assert.match(r.gate.reasons[0], /Needs more resolved markets/);
+  }
+  const f = await get('/api/diine/findings');
+  assert.ok(f.body.suspicious.every((r) => r.fair == null), 'no fair probability is shown without a passing calibration');
+  assert.ok(f.body.gradeRecords && f.body.gradeRecords.High && f.body.gradeRecords.High.enough === false);
+});
+
+test('health and the live event stream', async () => {
+  const { body } = await get('/api/diine/health');
+  assert.equal(body.store.kind, 'sqlite');
+  assert.ok(body.store.samples >= 4);
+  assert.ok(body.sources['kalshi-trades'] && body.sources['kalshi-trades'].errorRate === 0);
+  assert.ok(body.news.ok >= 1 && body.memory.rssMb > 0);
+  const ctrl = new AbortController();
+  const res = await fetch(`${base}/api/diine/stream`, { signal: ctrl.signal });
+  assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+  const reader = res.body.getReader();
+  const { value } = await reader.read();
+  assert.match(new TextDecoder().decode(value), /event: hello\ndata: \{"cycle":\d+/);
+  ctrl.abort();
 });
 
 test('wallet page shows the address, public activity and DIINE positions', async () => {

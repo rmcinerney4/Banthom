@@ -470,19 +470,22 @@ export async function history(ticker, rangeId, opts = {}) {
     if (start >= end) return { ...base, points: [] };
     const data = await getJSON(`/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(ticker)}/candlesticks`,
       { start_ts: start, end_ts: end, period_interval: r.interval }, run);
-    const side = (o, k) => (o ? centsOf(o[`${k}_dollars`], o[k]) : null);
-    const points = (data.candlesticks || []).map((c) => {
-      const t = num(c.end_period_ts);
-      return {
-        t: t == null ? NaN : t * 1000,
-        bid: quote(side(c.yes_bid, 'close')),
-        ask: quote(side(c.yes_ask, 'close')),
-        last: quote(side(c.price, 'close')),
-        vol: count(c.volume_fp, c.volume),
-      };
-    }).filter((p) => Number.isFinite(p.t)).sort((a, b) => a.t - b.t);
-    return { ...base, points };
+    return { ...base, points: parseCandles(data) };
   });
+}
+
+function parseCandles(data) {
+  const side = (o, k) => (o ? centsOf(o[`${k}_dollars`], o[k]) : null);
+  return (data.candlesticks || []).map((c) => {
+    const t = num(c.end_period_ts);
+    return {
+      t: t == null ? NaN : t * 1000,
+      bid: quote(side(c.yes_bid, 'close')),
+      ask: quote(side(c.yes_ask, 'close')),
+      last: quote(side(c.price, 'close')),
+      vol: count(c.volume_fp, c.volume),
+    };
+  }).filter((p) => Number.isFinite(p.t)).sort((a, b) => a.t - b.t);
 }
 
 // ---------------------------------------------------------------- DIINE: public trades and fees
@@ -557,18 +560,37 @@ export async function settledMarkets({ fromMs, toMs, limit = 40, minContracts = 
       if (seen.has(m.ticker) || (r !== 'yes' && r !== 'no') || !(vol >= minContracts) || (m.market_type && m.market_type !== 'binary') || m.mve_collection_ticker) continue;
       seen.add(m.ticker);
       out.push({ id: m.ticker, ticker: m.ticker, event: m.event_ticker, label: m.yes_sub_title || m.title || m.ticker, eventTitle: m.title || m.event_ticker,
-        category: seriesCategory(m.event_ticker) || 'Other', closes: ts(m.close_time), expectedExpiration: ts(m.expected_expiration_time), volume: vol, outcome: r });
+        category: seriesCategory(m.event_ticker) || 'Other', closes: ts(m.close_time), opens: ts(m.open_time), expectedExpiration: ts(m.expected_expiration_time), volume: vol, outcome: r });
     }
   }
   return out.sort((a, b) => b.volume - a.volume).slice(0, limit * 3);
 }
+// Hourly candles of a settled market over the eight days before it closed (DIINE calibration). The series
+// ticker is the event ticker's first part, as Kalshi names them.
+export async function resolvedHistory(ticker, { event, closes } = {}) {
+  const series = String(event || '').split('-')[0];
+  if (!series || !closes) throw new HttpError(400, 'Series or close time unknown');
+  const end = Math.floor(closes / 1000);
+  const params = { start_ts: end - 8 * 86400, end_ts: end, period_interval: 60 };
+  // Markets settled before Kalshi's historical cutoff are served only by /historical/markets/{ticker}/candlesticks.
+  let pts = [];
+  try { pts = parseCandles(await getJSON(`/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(ticker)}/candlesticks`, params, research)); } catch (err) { if (!(err instanceof HttpError) || err.status >= 500) throw err; }
+  if (!pts.length) pts = parseCandles(await getJSON(`/historical/markets/${encodeURIComponent(ticker)}/candlesticks`, params, research));
+  return pts;
+}
 // Trades for a settled market between two times (backtest).
 export async function closedTrades(ticker, { sinceMs, untilMs, maxPages = 5 } = {}) {
+  const live = await tradesBetween('/markets/trades', ticker, { sinceMs, untilMs, maxPages });
+  // Trades filled before Kalshi's historical cutoff are served only by /historical/trades.
+  if (live.trades.length) return live;
+  return tradesBetween('/historical/trades', ticker, { sinceMs, untilMs, maxPages }).catch(() => live);
+}
+async function tradesBetween(path, ticker, { sinceMs, untilMs, maxPages }) {
   const out = [];
   let cursor = '';
   let truncated = false;
   for (let page = 0; page < maxPages; page++) {
-    const data = await getJSON('/markets/trades', { ticker, min_ts: Math.floor(sinceMs / 1000), max_ts: Math.floor(untilMs / 1000), limit: 1000, cursor }, research);
+    const data = await getJSON(path, { ticker, min_ts: Math.floor(sinceMs / 1000), max_ts: Math.floor(untilMs / 1000), limit: 1000, cursor }, research);
     for (const x of data.trades || []) { const n = normTrade(x); if (n) out.push(n); }
     cursor = data.cursor || '';
     if (!cursor) break;

@@ -10,7 +10,7 @@ import { DiineHome } from './DiineHome.jsx';
 import { DiineMarket } from './DiineMarket.jsx';
 import { DiineWallet } from './DiineWallet.jsx';
 import { DiineOpportunity } from './DiineOpportunity.jsx';
-import { DAPI, DIINE_ON, BANTHOM_URL, diineHref, MonitorBadge, useDiineTitle, DiineMark } from './common.jsx';
+import { DAPI, DIINE_ON, BANTHOM_URL, diineHref, MonitorBadge, useDiineTitle, DiineMark, useLive, LiveDot } from './common.jsx';
 
 const { useEffect, useLayoutEffect, useRef } = React;
 
@@ -35,7 +35,7 @@ const NAV = [
   { id: 'model', label: 'Model and validation', short: 'Model', icon: 'microscope', href: diineHref.model },
 ];
 
-function Header({ nav, status }) {
+function Header({ nav, status, live }) {
   const o = status && status.opportunities;
   const count = { findings: status && status.classes ? status.classes.suspicious : null, arbitrage: o ? (o.arbitrage || 0) + (o.unconfirmed || 0) : null };
   return (
@@ -56,7 +56,7 @@ function Header({ nav, status }) {
           ))}
         </nav>
         <div className="ds-right">
-          <span className="ds-status"><MonitorBadge status={status} /></span>
+          <span className="ds-status"><MonitorBadge status={status} /><LiveDot connected={live} /></span>
           <Button variant="ghost" size="sm" href={`${BANTHOM_URL}#app-dashboard`} iconRight="arrow-up-right" className="ds-banthom">Banthom</Button>
         </div>
       </div>
@@ -108,7 +108,8 @@ function Off({ name }) {
 function Router() {
   const hash = useHash();
   const route = parseDiine(hash);
-  const { data: status, error } = usePolled(DIINE_ON ? DAPI.status : null, 30000, { keep: true });
+  const { data: status, error, retry } = usePolled(DIINE_ON ? DAPI.status : null, 30000, { keep: true });
+  const live = useLive(['cycle'], () => retry && retry());
   const first = useRef(true);
   useLayoutEffect(() => { window.scrollTo(0, 0); }, [hash]);
   useEffect(() => {
@@ -126,7 +127,7 @@ function Router() {
   return (
     <div className="ds">
       <a className="skip-link" href="#findings" onClick={(e) => { e.preventDefault(); const m = document.getElementById('main'); if (m) { m.setAttribute('tabindex', '-1'); m.focus(); } }}>Skip to main content</a>
-      <Header nav={route.nav} status={status} />
+      <Header nav={route.nav} status={status} live={live} />
       <main id="main" className="ds-main">{page}</main>
       <Footer />
       <Toaster />

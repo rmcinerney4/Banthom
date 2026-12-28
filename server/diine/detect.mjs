@@ -19,9 +19,10 @@
 //
 // Every number shown to users is either a measured fact (a trade, a price, a count) or one of these
 // indices, which are rankings of evidence and never probabilities.
+import { timingAt } from './news.mjs';
 import { clamp01, ramp, round, sum, median, mad, logit, entropyBits, tailModel, maxSurprise, effectiveN, noisyOr, geoMean } from './stats.mjs';
 
-export const MODEL_VERSION = '0.2.0';
+export const MODEL_VERSION = '0.3.0';
 const HOUR = 3600e3;
 const DAY = 24 * HOUR;
 
@@ -77,13 +78,14 @@ export const LINE_INFO = {
   broad: { label: 'Broad participation', kind: 'ordinary', help: 'More traders than usual bought the same side: what a widely shared view looks like.' },
   otherVenueFirst: { label: 'Other venue moved first', kind: 'ordinary', help: 'The matching market on the other venue moved the same way before these positions, so they may have followed a public price.' },
   scheduled: { label: 'Live or scheduled event', kind: 'ordinary', help: 'The positions fall in a live game or around a scheduled release, when public information arrives continuously.' },
+  newsFirst: { label: 'News came first', kind: 'ordinary', help: 'News coverage matching the market (GDELT, by keywords from its title) picked up in the 12 hours before the positions, against the topic’s own rate in the days before. Checked for candidate findings only.' },
   twoSided: { label: 'Trades both sides', kind: 'ordinary', help: 'The largest trader bought both Yes and No here, which looks like market making or arbitrage.' },
   thin: { label: 'Thin order book', kind: 'ordinary', help: 'Wide spread or little resting size, so prices move on small orders and price-based evidence is weaker.' },
   block: { label: 'Block trade', kind: 'ordinary', help: 'Kalshi only: a negotiated block trade, large by design and outside the order book.' },
 };
 // Which ordinary explanations point to public information, and which to ordinary trading behaviour.
-const INFORMATIONAL = new Set(['priorTrend', 'broad', 'otherVenueFirst', 'scheduled']);
-const PUBLIC_SHORT = { breadth: 'broad buying once it began', coMove: 'the other venue moved too', scheduled: 'live or scheduled event', decided: 'outcome now evident' };
+const INFORMATIONAL = new Set(['priorTrend', 'broad', 'otherVenueFirst', 'scheduled', 'newsFirst']);
+const PUBLIC_SHORT = { breadth: 'broad buying once it began', coMove: 'the other venue moved too', scheduled: 'live or scheduled event', decided: 'outcome now evident', news: 'news coverage at the time' };
 
 // ---------------------------------------------------------------- Formatting for plain-English text
 export const fUsd = (n) => {
@@ -236,6 +238,7 @@ export function eventWindows(meta = {}, category) {
 }
 
 // ---------------------------------------------------------------- Wallets
+const wilsonLo = (k, n, z = 1.96) => { const p = k / n; const d = 1 + z * z / n; return Math.max(0, (p + z * z / (2 * n) - z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / d); };
 // One wallet against its own history (Polymarket). info: { firstSeen, prevActivity, marketsTraded,
 // focusShare, largestOtherUsd } (any may be null). Scales are logarithmic: a day-old wallet is "new", a
 // month-old one is not; idle for two weeks is a little unusual, six months fully.
@@ -250,11 +253,17 @@ export function walletAtypicality(info, unit) {
   const focus = info.focusShare == null ? null : ramp(info.focusShare, 0.5, 0.95);
   const sizeVsOther = info.largestOtherUsd > 0 ? unit.usd / info.largestOtherUsd : null;
   const big = sizeVsOther == null ? null : ramp(lg(sizeVsOther), 0.5, 2);
-  const parts = [[fresh, 0.3], [dormant, 0.2], [narrow, 0.15], [focus, 0.15], [big, 0.2]].filter(([v]) => v != null);
+  // Track record: positions this wallet had closed before the trade (so nothing later leaks in). A wallet
+  // that has won clearly more often than chance on many earlier positions is atypical in a different way.
+  const rec = info.record && info.record.n ? info.record : null;
+  const winLo = rec && rec.n >= 15 ? wilsonLo(rec.wins, rec.n) : null;
+  const skilled = winLo == null ? null : ramp(winLo, 0.55, 0.75);
+  const parts = [[fresh, 0.3], [dormant, 0.2], [narrow, 0.15], [focus, 0.15], [big, 0.2], [skilled, 0.15]].filter(([v]) => v != null);
   const known = sum(parts.map(([, w]) => w));
   return {
     ageDays: round(ageDays, 1), gapDays: round(gapDays, 1), marketsTraded: info.marketsTraded ?? null, focusShare: round(info.focusShare, 3), sizeVsOther: round(sizeVsOther, 1),
     allTimePnl: info.allTimePnl ?? null, fresh: round(fresh, 2), dormant: round(dormant, 2), narrow: round(narrow, 2), focus: round(focus, 2), big: round(big, 2),
+    record: rec ? { n: rec.n, wins: rec.wins, winRate: round(rec.wins / rec.n, 3), winLo: round(winLo, 3), pnl: round(rec.pnl, 2), roi: rec.cost > 0 ? round(rec.pnl / rec.cost, 3) : null, truncated: !!rec.truncated } : null, skilled: round(skilled, 2),
     score: known ? round(sum(parts.map(([v, w]) => v * w)) / known, 3) : null, coverage: round(known, 2),
   };
 }
@@ -455,6 +464,7 @@ function examine(ctx, spec) {
   }
   const ev = ctx.windows.find((w) => top.t1 >= w.from && top.t0 <= w.to);
   out.fp.scheduled = ev ? line('scheduled', ev.kind === 'live' ? 0.85 : 0.5, `The positions came ${ev.label}, when public information arrives continuously.`) : line('scheduled', 0, ctx.windows.length ? 'Not during a live game or around a scheduled release.' : 'No live or scheduled event window known for this market.');
+  out.fp.newsFirst = newsLine(ctx, top, N, d);
   if (venue === 'polymarket' && top.wallet) {
     const s = ctx.sides.get(top.wallet);
     const tsd = s && s.y + s.n > 0 ? 1 - Math.abs(s.y - s.n) / (s.y + s.n) : 0;
@@ -477,13 +487,31 @@ function examine(ctx, spec) {
   return out;
 }
 
+const hhmm = (t) => new Date(t).toISOString().slice(11, 16);
+const dayHm = (t) => `${new Date(t).toISOString().slice(5, 10).replace('-', '/')} ${hhmm(t)} UTC`;
+function newsLine(ctx, top, N, d) {
+  const cov = ctx.news;
+  if (!cov) return unavailable('newsFirst', 'News coverage is checked for candidate findings only; it wasn’t checked here.');
+  if (cov.error) return unavailable('newsFirst', `News coverage couldn’t be checked (${cov.error}).`);
+  if (!cov.query) return unavailable('newsFirst', cov.skipped || 'Too few distinctive words in the title to search news.');
+  const tm = timingAt(cov, top.t0);
+  const kw = cov.terms.join(', ');
+  if (!tm) return unavailable('newsFirst', 'News coverage couldn’t be checked.');
+  if (tm.strength > 0) {
+    const f = tm.first;
+    return line('newsFirst', tm.strength, `News matching “${kw}” picked up in the 12 h before the positions: ${tm.recent} articles against about ${tm.expected} expected, the first seen ${dayHm(f.t)}${f.domain ? ` (${f.domain})` : ''}. The buying may have followed public news.`, { value: tm.spike, articles: tm.examples });
+  }
+  const lead = tm.firstAfter && tm.firstAfter.t > top.t0 ? ` The first matching article afterwards was seen ${fH((tm.firstAfter.t - top.t0) / HOUR)} after the positions began${tm.firstAfter.domain ? ` (${tm.firstAfter.domain})` : ''}.` : '';
+  return line('newsFirst', 0, `No unusual news matching “${kw}” in the 12 h before the positions (${tm.recent} articles, about ${tm.expected} expected).${lead}`, { value: tm.spike, articles: tm.firstAfter ? [tm.firstAfter] : [] });
+}
+
 function unitView(u, d, total, trait) {
   return {
     key: u.key, wallet: u.wallet || null, dir: d, usd: round(u.usd, 2), shares: round(u.shares, 2), gain: round(u.gain, 2), vwap: round(u.vwap, 2),
     share: total > 0 ? round(u.gain / total, 3) : null, t0: u.t0, t1: u.t1, tw: Math.round(u.tw), orders: u.orders.length,
     tx: (u.orders.find((o) => o.tx) || {}).tx || null,
     fills: u.orders.slice(-5).map((o) => ({ t: o.t, usd: round(o.usd, 2), vwap: round(o.vwap, 2), tx: o.tx || null })),
-    profile: trait ? { ageDays: trait.ageDays, gapDays: trait.gapDays, marketsTraded: trait.marketsTraded, focusShare: trait.focusShare, sizeVsOther: trait.sizeVsOther, allTimePnl: trait.allTimePnl, score: trait.score } : null,
+    profile: trait ? { ageDays: trait.ageDays, gapDays: trait.gapDays, marketsTraded: trait.marketsTraded, focusShare: trait.focusShare, sizeVsOther: trait.sizeVsOther, allTimePnl: trait.allTimePnl, record: trait.record || null, score: trait.score } : null,
   };
 }
 
@@ -494,6 +522,7 @@ function walletText(t) {
   if (t.marketsTraded != null) bits.push(`${plural(t.marketsTraded, 'market')} traded in total`);
   if (t.focusShare != null) bits.push(`${pct(t.focusShare)} of its last 30 days of trading here`);
   if (t.sizeVsOther != null) bits.push(`this position is ${fX(t.sizeVsOther)} its largest trade elsewhere`);
+  if (t.record && t.record.n >= 5) bits.push(`won ${t.record.wins} of ${t.record.n} positions it had closed before${t.record.n >= 15 && t.record.winLo >= 0.55 ? ' (clearly better than chance)' : ''}`);
   return `Largest wallet (${pct(t.share)} of the side’s buying): ${bits.join('; ') || 'little history available'}.`;
 }
 
@@ -572,6 +601,7 @@ export function analyzeMarket(data) {
     unitKey: venue === 'polymarket' ? (o) => `${o.wallet || o.id}|${o.dir}` : (o) => `${o.t}|${o.dir}|${o.id}`,
     pair: pair && pair.pts ? { ...pair, pts: pricePath(pair.pts) } : pair,
     windows: eventWindows({ ...meta, closes: meta.closes ?? (row && row.closes) }, category),
+    news: data.news || null,
   };
   // Retrospective: positioning before the strongest recent repricings.
   const recent = rep.list.filter((r) => r.b >= now - POLICY.retroLookbackHours * HOUR).sort((a, b) => b.strength - a.strength).slice(0, 2);
@@ -663,6 +693,8 @@ export function analyzeMarket(data) {
       pair: !!(pair && !pair.pts && ((pick && pick.anomaly >= 20) || (retro && retro.repricing.strength >= 0.2))),
     },
     focusTimes: pick && !pick.empty ? { from: pick.focus[0], to: pick.focus[1], top: [pick.top.t0, pick.top.t1] } : null,
+    news: data.news ? (data.news.error ? { error: data.news.error } : { terms: data.news.terms, query: data.news.query, skipped: data.news.skipped || null, from: data.news.from, to: data.news.to, count: data.news.articles ? data.news.articles.length : 0,
+      articles: (data.news.articles || []).filter((a) => !pick || !pick.focus || (a.t >= pick.focus[0] - 24 * HOUR)).slice(-12), source: data.news.source }) : null,
     counts: { orders: orders.length, trades: trades ? trades.length : 0, points: pts.length },
   };
 }
@@ -694,6 +726,10 @@ function publicSignals(ctx, ex, state, row) {
   }
   const ev = ctx.windows.find((w) => r.b >= w.from && r.a <= w.to);
   if (ev) items.push({ key: 'scheduled', strength: ev.kind === 'live' ? 0.85 : 0.5, text: `The move came ${ev.label}.` });
+  if (ctx.news && ctx.news.query) {
+    const tm = timingAt(ctx.news, r.b, { recentHours: Math.max(6, (r.b - r.a) / HOUR + 6) });
+    if (tm && tm.strength > 0) items.push({ key: 'news', strength: round(0.8 * tm.strength, 3), text: `${tm.recent} news articles matching “${ctx.news.terms.join(', ')}” appeared around the move (about ${tm.expected} expected), the first seen ${dayHm(tm.first.t)}${tm.first.domain ? ` (${tm.first.domain})` : ''}.`, articles: tm.examples });
+  }
   if (state.state === 'decided') items.push({ key: 'decided', strength: 0.5, text: state.reasons[0] });
   return { strength: round(noisyOr(items.map((i) => i.strength)), 3), items };
 }
@@ -796,7 +832,9 @@ function describe({ cls, pattern, pick, state, N, venue, publicView, now, mid, r
   if (venue === 'kalshi') risks.push('Kalshi’s public trades carry no account identifiers, so one trader can’t be told from many.');
   if (pick && pick.lines && pick.lines.wallet && !pick.lines.wallet.available && venue === 'polymarket' && cls === 'suspicious') risks.push(pick.lines.wallet.text);
   if (state.state === 'near-certain' && cls !== 'suspicious') risks.push(state.reasons[0]);
-  risks.push('No news feed is connected, so timing can’t be checked against public announcements.');
+  const nf = pick && pick.fp ? pick.fp.newsFirst : null;
+  if (!nf || !nf.available) risks.push(nf && /couldn’t be checked/.test(nf.text) ? nf.text : 'News timing wasn’t checked for this market, so trading on public announcements can’t be ruled out.');
+  else risks.push('News is matched by keywords from the title, so relevant coverage can be missed, and coverage that only appears later (or not in English) isn’t seen.');
   const rem = remainingFor(d, row, book);
   const moved = priceBefore != null && mid != null && d ? round(d * (mid - priceBefore), 1) : null;
   return {

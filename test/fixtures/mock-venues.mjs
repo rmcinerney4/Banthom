@@ -13,6 +13,7 @@
 //   and Polymarket 1101 (resolved No, decided a day before close and then bought at 97–99¢).
 // Usage: node test/fixtures/mock-venues.mjs [kalshiPort=4999] [polymarketPort=4998]
 import http from 'node:http';
+import crypto from 'node:crypto';
 
 const KPORT = Number(process.argv[2]) || 4999;
 const PPORT = Number(process.argv[3]) || 4998;
@@ -213,6 +214,17 @@ const pHistory = (token) => {
   const m = pById.get(id);
   const yes = token.endsWith('1');
   const out = [];
+  if (id === '1101') {
+    // The resolved market: 45¢ until a day before close, then 2¢.
+    for (let h = 7 * 24; h >= 0; h--) {
+      const t = Math.floor((NOW - h * H) / H) * H;
+      if (t > P_CLOSE) break;
+      const v = t < P_CLOSE - D ? 45 : 2;
+      out.push({ timestamp: Math.floor(t / 1000), price: (yes ? v : 100 - v) / 100 });
+    }
+    return out;
+  }
+  if (!m) return out;
   for (let h = 7 * 24; h >= 0; h--) {
     let v = m.id === '501' ? (h <= 5 ? 55 : 30) : m.id === '1001' ? (h <= 12 ? 98.5 : 40) : midOf(m);
     v += ((h % 3) - 1) * 0.3;
@@ -294,9 +306,36 @@ function polymarket(url, res) {
   if (p === '/v2/positions') {
     const u = String(q.get('user') || '').toLowerCase();
     if (u === FRESH && q.get('status') !== 'CLOSED') return send({ data: [{ proxy_wallet: u, title: evApple.title, outcome: 'Yes', condition_id: pById.get('501').conditionId, current_size: 133000, avg_price: 0.30, current_price: 0.55, current_value: 73150, total_cost_usdc: 39900, unrealized_pnl: 33250, realized_pnl: 0, total_pnl: 33250, first_entry_at: iso(NOW - 5 * H), event_slug: evApple.slug }], pagination: { has_more: false } });
+    if (q.get('status') === 'CLOSED' && wallets.includes(u)) {
+      // A long, ordinary record: 30 closed positions, 14 of them profitable, all before the end bound.
+      const end = Number(q.get('end') || 0) || Infinity;
+      const rows = Array.from({ length: 30 }, (_, i) => ({ proxy_wallet: u, condition_id: `0xclosed${i}`, realized_pnl: i < 14 ? 40 + i : -(30 + i), total_cost_usdc: 200, last_event_at: Math.floor((NOW - (20 + i) * D) / 1000), name: 'should-not-be-shown' }))
+        .filter((r) => r.last_event_at <= end);
+      return send({ data: rows, pagination: { has_more: false } });
+    }
     return send({ data: [], pagination: { has_more: false } });
   }
+  if (p === '/gdelt') return send(gdelt(q));
   return send({ error: 'not found' }, 404);
+}
+
+// A stand-in for the GDELT DOC 2.0 API (ArtList, JSON): articles for the planted markets.
+// - Apple foldable (501): coverage only after the positions (they came before any news).
+// - Senate confirms Fed chair (1001): coverage half an hour before the price jumped.
+const seen = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+const ARTICLES = [
+  ...[4.5, 4.2, 3.9, 3.1].map((h, i) => ({ t: NOW - h * H, title: `Apple unveils foldable iPhone at surprise event (${i + 1})`, domain: ['example-news.com', 'tech.example.org', 'wire.example.net', 'daily.example.com'][i] })),
+  { t: NOW - 6 * D, title: 'Apple supplier hints at foldable iPhone screens', domain: 'rumors.example.com' },
+  ...[12.6, 12.5, 12.4, 12.3, 12.2].map((h, i) => ({ t: DECIDED_AT - (12.7 - h) * H, title: `Senate confirms Fed chair nominee in final vote (${i + 1})`, domain: ['wire.example.net', 'capitol.example.com', 'daily.example.com', 'markets.example.org', 'example-news.com'][i] })),
+];
+function gdelt(q) {
+  const terms = String(q.get('query') || '').replace(/sourcelang:\S+/g, '').replace(/"/g, '').trim().split(/\s+/).filter(Boolean).map((t) => t.toLowerCase());
+  const at = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14));
+  const from = q.get('startdatetime') ? at(q.get('startdatetime')) : 0;
+  const to = q.get('enddatetime') ? at(q.get('enddatetime')) : Infinity;
+  const articles = ARTICLES.filter((a) => a.t >= from && a.t <= to && terms.filter((t) => a.title.toLowerCase().includes(t)).length >= Math.min(2, terms.length))
+    .map((a, i) => ({ url: `https://${a.domain}/story/${i}`, title: a.title, seendate: seen(a.t), domain: a.domain, language: 'English', sourcecountry: 'United States' }));
+  return { articles };
 }
 
 http.createServer((req, res) => kalshi(new URL(req.url, 'http://x'), res)).listen(KPORT, () => console.log(`mock Kalshi on :${KPORT}`));
@@ -312,4 +351,50 @@ function messages(req, res) {
   });
 }
 
-http.createServer((req, res) => (req.method === 'POST' && req.url === '/v1/messages' ? messages(req, res) : polymarket(new URL(req.url, 'http://x'), res))).listen(PPORT, () => console.log(`mock Polymarket on :${PPORT}`));
+const pServer = http.createServer((req, res) => (req.method === 'POST' && req.url === '/v1/messages' ? messages(req, res) : polymarket(new URL(req.url, 'http://x'), res)));
+pServer.listen(PPORT, () => console.log(`mock Polymarket on :${PPORT}`));
+
+// A minimal stand-in for Polymarket's market WebSocket: after a subscription it sends a book snapshot for
+// each token, then one price change that lowers Bitcoin's (601) best Yes ask by a cent.
+function wsFrame(text) {
+  const body = Buffer.from(text);
+  const head = body.length < 126 ? Buffer.from([0x81, body.length]) : body.length < 65536 ? Buffer.from([0x81, 126, body.length >> 8, body.length & 255]) : null;
+  return head ? Buffer.concat([head, body]) : Buffer.alloc(0);
+}
+function wsRead(buf) {
+  const out = [];
+  let i = 0;
+  while (i + 2 <= buf.length) {
+    const op = buf[i] & 15;
+    let len = buf[i + 1] & 127;
+    let j = i + 2;
+    if (len === 126) { len = buf.readUInt16BE(j); j += 2; } else if (len === 127) { len = Number(buf.readBigUInt64BE(j)); j += 8; }
+    const mask = buf.slice(j, j + 4); j += 4;
+    if (j + len > buf.length) break;
+    const data = Buffer.from(buf.slice(j, j + len)).map((b, k) => b ^ mask[k % 4]);
+    out.push({ op, text: data.toString('utf8') });
+    i = j + len;
+  }
+  return out;
+}
+pServer.on('upgrade', (req, socket) => {
+  if (!req.url.startsWith('/ws/market')) { socket.destroy(); return; }
+  const accept = crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  socket.on('data', (buf) => {
+    for (const f of wsRead(buf)) {
+      if (f.op === 8) { socket.end(); return; }
+      if (f.text === 'PING') { socket.write(wsFrame('PONG')); continue; }
+      let msg;
+      try { msg = JSON.parse(f.text); } catch { continue; }
+      const ids = msg.assets_ids || [];
+      const snaps = ids.map((tok) => { const b = pBook(tok); return b ? { event_type: 'book', asset_id: tok, market: '0x', timestamp: String(Date.now()), hash: '0x', bids: b.bids, asks: b.asks } : null; }).filter(Boolean);
+      socket.write(wsFrame(JSON.stringify(snaps)));
+      if (ids.includes('6011')) {
+        const m = pById.get('601');
+        setTimeout(() => { try { socket.write(wsFrame(JSON.stringify({ event_type: 'price_change', market: m.conditionId, timestamp: String(Date.now()), price_changes: [{ asset_id: '6011', price: String(m.bestAsk - 0.01), size: '250', side: 'SELL', hash: '0x', best_bid: String(m.bestBid), best_ask: String(m.bestAsk - 0.01) }] }))); } catch { /* closed */ } }, 300);
+      }
+    }
+  });
+  socket.on('error', () => {});
+});

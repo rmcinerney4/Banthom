@@ -14,6 +14,7 @@ import * as M from './model.mjs';
 import * as D from './detect.mjs';
 import { round, wilson, meanCI } from './stats.mjs';
 import { LATE_CENTS } from './validate.mjs';
+import { feeCents } from './calibrate.mjs';
 
 const HOUR = 3600e3;
 const DAY = 24 * HOUR;
@@ -88,7 +89,11 @@ function score(items) {
   const l = wilson(late, n);
   const e = meanCI(items.map((x) => x.edge));
   const m = meanCI(items.map((x) => x.move24).filter((v) => v != null));
+  // Simulated net return per dollar of buying the flagged side at the checkpoint price plus a 1¢ half-spread
+  // and the venue's taker fee, held to resolution (the replay has no historical books, so the spread is assumed).
+  const r = meanCI(items.map((x) => { const cost = Math.min(99.5, x.flagPrice + 1); const tot = cost + feeCents(x.venue, cost, null); return ((x.won ? 100 : 0) - tot) / tot; }));
   return {
+    netReturn: { n: r.n, mean: round(r.mean, 4), lo: round(r.lo, 4), hi: round(r.hi, 4) },
     n, agree: n ? round(won / n, 3) : null, agreeLo: round(w[0], 3), agreeHi: round(w[1], 3),
     late: n ? round(late / n, 3) : null, lateLo: round(l[0], 3), lateHi: round(l[1], 3),
     edge: { mean: round(e.mean, 1), lo: round(e.lo, 1), hi: round(e.hi, 1) },

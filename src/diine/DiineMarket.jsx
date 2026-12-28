@@ -9,7 +9,7 @@ import { useMedia } from '../lib/hooks.js';
 import { fmtAge, fmtInt, fmtCents, fmtCentsAuto, fmtDateShort, fmtDateTimeShort, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
 import {
   DAPI, diineHref, LLM_ON, fmtUsd, shortAddr, polygonTx, ClassBadge, ActivityBadge, Dimensions, PriorityPill, PricingCheck, Meter,
-  SourceList, Cite, useDiineTitle, bMarket, bCompare,
+  SourceList, Cite, useDiineTitle, bMarket, bCompare, FairValue,
 } from './common.jsx';
 import { FindingFacts } from './DiineHome.jsx';
 
@@ -93,6 +93,8 @@ export function DiineMarket({ venue, id }) {
           {f.state && f.state.reasons && f.state.reasons.length > 0 && <p className="small muted d-state"><Icon n="info" size={14} />Market state: {f.state.state.replace('-', ' ')}. {f.state.reasons.join(' ')}</p>}
           <h3 className="d-h3">Risk factors</h3>
           <ul className="d-bullets d-bullets-muted">{f.risks.map((x) => <li key={x}>{x}</li>)}</ul>
+          <h3 className="d-h3">Fair probability</h3>
+          <p><FairValue fair={f.fair} mid={f.mid} /></p>
           <h3 className="d-h3">Pricing check</h3>
           <PricingCheck pricing={data.pricing} />
           <AiSummary venue={venue} id={id} />
@@ -115,6 +117,10 @@ export function DiineMarket({ venue, id }) {
         <Panel className="s-6" title="Ordinary explanations checked" level={2} sub="Each one found raises the false-positive risk. Higher means more of the activity is explained.">
           <Lines data={data} kind="fp" />
         </Panel>
+        {data.news && <Panel className="s-12" title="News coverage around this market" level={2}
+          sub={data.news.query ? `Articles from the GDELT DOC 2.0 API whose titles contain at least two of “${data.news.terms.join(', ')}”, with the time each was first seen. Matching is by keywords, so check the articles themselves.` : null}>
+          <NewsTimeline data={data} />
+        </Panel>}
 
         <Panel className="s-8" title="Positions" level={2} sub={tradeSub(data)}>
           <TradesBlock data={data} venue={venue} />
@@ -355,6 +361,27 @@ export function WalletTraits({ p }) {
 }
 
 // ---------------------------------------------------------------- Timeline and related
+function NewsTimeline({ data }) {
+  const n = data.news;
+  if (n.error) return <EmptyState compact title="News couldn’t be checked.">{n.error}</EmptyState>;
+  if (!n.query) return <EmptyState compact title="Not searched.">{n.skipped || 'Too few distinctive words in the title.'}</EmptyState>;
+  if (!n.articles || !n.articles.length) return <EmptyState compact title="No matching coverage.">No articles matching these keywords in the window checked. Absence of matches isn’t proof that nothing was published.</EmptyState>;
+  const ex = data.analysis && (data.finding.pick === 'retro' ? data.analysis.retro : data.finding.pick === 'live' ? data.analysis.live : null);
+  const t0 = ex && ex.top ? ex.top.t0 : null;
+  return (
+    <ul className="f-news f-news-wide">
+      {n.articles.map((a) => (
+        <li key={a.url}>
+          <span className="num muted">{fmtDateTimeShort(a.t)}</span>
+          {isNum(t0) && <Badge tone={a.t < t0 ? 'info' : 'muted'} size="sm">{a.t < t0 ? `${fmtAge(t0 - a.t)} before the positions` : `${fmtAge(a.t - t0)} after the positions`}</Badge>}
+          <a href={a.url} target="_blank" rel="noopener noreferrer nofollow">{a.title}</a>
+          <span className="muted small">{a.domain}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Timeline({ items, venue }) {
   const now = useRealNow();
   if (!items || !items.length) return <p className="muted">Nothing notable in the last 7 days.</p>;

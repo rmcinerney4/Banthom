@@ -109,6 +109,7 @@ export const CLASSES = {
   arbitrage: 'Arbitrage (modeled)',
   unconfirmed: 'Arbitrage, unconfirmed',
   mispricing: 'Potential mispricing',
+  value: 'Directional value (modeled)',
 };
 // Old class names, still accepted by the API filter.
 export const CLASS_ALIASES = { executable: 'arbitrage', potential: 'unconfirmed', statistical: 'mispricing' };

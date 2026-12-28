@@ -9,7 +9,7 @@ import { fmtAge, fmtInt, fmtCentsAuto, fmtDateTimeShort, fmtTimeSec, cx, isNum, 
 import { SortHeader, rowKeyNav } from '../terminal/kit.jsx';
 import {
   DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ClassBadge, CLASS_HELP, ActivityBadge, Dimensions, PriorityPill, FindingSpark, PricingCheck, DIM_INFO,
-  StatusStrip, useDiineTitle, bMarket,
+  StatusStrip, useDiineTitle, bMarket, useLive, FairValue, UrgencyBadge,
 } from './common.jsx';
 
 const { useState, useEffect } = React;
@@ -57,6 +57,7 @@ const titleOf = (r) => (r.multi ? `${r.eventTitle}: ${r.label}` : r.eventTitle |
 function Findings({ status }) {
   const [venue, setVenue] = useStored('diine-findings-venue', 'all');
   const { data, error, loading, retry } = usePolled(DAPI.findings({ venue }), 30000, { keep: true });
+  useLive(['cycle'], () => retry());
   const now = useRealNow();
   const sus = data ? data.suspicious : [];
   return (
@@ -79,7 +80,7 @@ function Findings({ status }) {
                 {data.status.scannedMarkets ? `That is the usual state. DIINE analyzed ${fmtInt(data.status.scannedMarkets)} markets in the last two days; ${fmtInt((data.status.classes || {})['public-info'] || 0)} moved on public signals and ${fmtInt(data.status.explained || 0)} showed unusual positioning with an ordinary explanation (both listed below).` : 'The first scan runs a few minutes after the server starts. You can still open any market from Banthom and choose “Analyze in DIINE”.'}
               </EmptyState>
             ) : (
-              <ol className="f-list">{sus.map((r, i) => <li key={r.id}><FindingCard r={r} rank={i + 1} now={now} /></li>)}</ol>
+              <ol className="f-list">{sus.map((r, i) => <li key={r.id}><FindingCard r={r} rank={i + 1} now={now} grades={data.gradeRecords} /></li>)}</ol>
             )}
           </section>
           <PublicMoves rows={data.publicInfo} now={now} />
@@ -110,11 +111,32 @@ export function FindingFacts({ r, prices }) {
       <Fact k="At detection" v={fmtCentsAuto(r.priceAtDetection)} sub={r.detectedAt ? fmtDateTimeShort(r.detectedAt) : 'not yet recorded'} tip="Yes midpoint when DIINE first flagged this episode." />
       <Fact k="Before the activity" v={fmtCentsAuto(p.before)} sub={isNum(p.movedTowardFlagged) ? `${p.movedTowardFlagged >= 0 ? '+' : '−'}${Math.abs(p.movedTowardFlagged).toFixed(1)} pp toward ${side} since` : null} tip="Yes price just before the flagged positions were built (for a repricing, where it started)." />
       <Fact k="Remaining if right" v={rem ? `${fmtCentsAuto(rem.payout)}` : DASH} sub={rem ? `${side} costs ${fmtCentsAuto(rem.ask)} now (${fmtPct(rem.maxReturnPct, 0)} max return before fees)` : null} tip="What one contract of the flagged side bought at today’s ask would gain if that side wins. Not advice: the flag may be wrong, and fees apply." />
+      {r.fair && !r.fair.outOfDomain && <Fact k="Fair probability" v={`${r.fair.q.toFixed(1)}%`} sub={`Yes, 90% ${r.fair.lo.toFixed(1)}–${r.fair.hi.toFixed(1)}% · calibration on ${fmtInt(r.fair.markets)} resolved markets`} tip="The calibration model’s estimate from the price and time to close alone, shown because it beat the raw price out of sample for this venue. It knows nothing about the activity flagged here." />}
     </dl>
   );
 }
 
-function FindingCard({ r, rank, now }) {
+function GradeRecord({ grade, rec }) {
+  if (!grade || !rec) return null;
+  return (
+    <p className="muted small f-note">
+      {rec.enough ? <>{grade}-confidence findings so far: <span className="num">{rec.hits}</span> of <span className="num">{rec.n}</span> moved 2 pp or more toward the flagged side within 24 h ({Math.round(rec.rate * 100)}%, 95% interval {Math.round(rec.lo * 100)}–{Math.round(rec.hi * 100)}%).</>
+        : <>The track record of {grade.toLowerCase()}-confidence findings builds as they’re followed up ({rec.n} of 20 needed so far).</>}
+    </p>
+  );
+}
+
+function NewsBlock({ news }) {
+  if (!news || !news.articles || !news.articles.length) return null;
+  return (
+    <div className="f-block">
+      <h4 className="d-h3">News coverage <span className="muted small">“{news.terms.join(', ')}” · GDELT</span></h4>
+      <ul className="f-news">{news.articles.map((a) => <li key={a.url}><span className="num muted">{fmtDateTimeShort(a.t)}</span> <a href={a.url} target="_blank" rel="noopener noreferrer nofollow">{a.title}</a> <span className="muted small">{a.domain}</span></li>)}</ul>
+    </div>
+  );
+}
+
+function FindingCard({ r, rank, now, grades }) {
   const c = r.card || {};
   const phone = useMedia('(max-width: 767px)');
   return (
@@ -148,6 +170,7 @@ function FindingCard({ r, rank, now }) {
               <ul className="d-bullets d-bullets-muted">{c.risks.slice(0, phone ? 3 : 5).map((x) => <li key={x}>{x}</li>)}</ul>
             </div>
           )}
+          <NewsBlock news={c.news} />
           <div className="f-block">
             <h4 className="d-h3">Pricing check</h4>
             <PricingCheck pricing={r.pricing} compact />
@@ -158,6 +181,7 @@ function FindingCard({ r, rank, now }) {
           <p className="f-spark-key muted small"><span className="f-key f-key-focus" />positions examined {c.repricing && <><span className="f-key f-key-move" />repricing</>}</p>
           <Dimensions dims={r.dims} compact />
           <p className="muted small f-note">Scores are indices for ranking evidence, not probabilities.</p>
+          <GradeRecord grade={r.dims.grade} rec={grades && r.dims.grade ? grades[r.dims.grade] : null} />
           <div className="f-links">
             <Button size="sm" variant="secondary" href={diineHref.market(r.id)} iconRight="arrow-right">Full analysis</Button>
             <Button size="sm" variant="ghost" href={r.url} target="_blank" rel="noopener noreferrer" iconRight="external-link">{venueName(r.venue)}</Button>
@@ -249,8 +273,78 @@ function Excluded({ status }) {
 }
 
 // ---------------------------------------------------------------- Arbitrage
-const CLASS_OPTS = [['all', 'All'], ['arbitrage', 'Arbitrage'], ['unconfirmed', 'Unconfirmed'], ['mispricing', 'Mispricing']];
-const KIND = { pair: 'Kalshi–Polymarket pair', basket: 'Outcome set', lag: 'Cross-venue lag' };
+const CLASS_OPTS = [['all', 'All'], ['arbitrage', 'Arbitrage'], ['unconfirmed', 'Unconfirmed'], ['value', 'Directional'], ['mispricing', 'Mispricing']];
+const KIND = { pair: 'Kalshi–Polymarket pair', basket: 'Outcome set', lag: 'Cross-venue lag', value: 'Single market, directional' };
+const mins = (m) => (!isNum(m) ? DASH : m < 1 ? '<1 min' : m < 90 ? `${Math.round(m)} min` : m < 2880 ? `${(m / 60).toFixed(m < 600 ? 1 : 0)} h` : `${Math.round(m / 1440)} d`);
+
+function Kpi({ k, v, sub, tone, tip }) {
+  return (
+    <div className="o-kpi">
+      <dt>{k}{tip && <InfoTip text={tip} label={k} />}</dt>
+      <dd><span className={cx('num o-kpi-v', tone)}>{v}</span>{sub && <span className="o-kpi-sub">{sub}</span>}</dd>
+    </div>
+  );
+}
+
+function probText(o) {
+  if (o.kind === 'value') return fmtCentsAuto(o.markets[0] && o.markets[0].mid);
+  if (o.kind === 'basket') { const m = o.brief && o.brief.marketProb; return m && isNum(m.sumAsks) ? `Σ ${fmtCentsAuto(m.sumAsks)}` : DASH; }
+  const k = o.markets.find((m) => m.venue === 'kalshi');
+  const p = o.markets.find((m) => m.venue === 'polymarket');
+  return `${fmtCentsAuto(k && k.mid)} / ${fmtCentsAuto(p && p.mid)}`;
+}
+
+export function OpportunityCard({ o, now }) {
+  const b = o.brief || {};
+  const t = b.time || null;
+  const conf = b.confidence || { checks: [] };
+  const passed = conf.checks.filter((c) => c.ok).length;
+  const value = o.kind === 'value' ? o.value : null;
+  const net = value ? { v: `${value.edgeCents > 0 ? '+' : ''}${value.edgeCents.toFixed(1)}¢`, sub: `per contract (90% ${value.edgeLo.toFixed(1)} to ${value.edgeHi.toFixed(1)}¢)`, tone: value.edgeCents > 0 ? 'pos' : 'neg' }
+    : { v: fmtUsd(o.netUsd, { cents: true }), sub: !isNum(o.netUsd) ? 'no profitable set' : b.net && isNum(b.net.perSetCents) ? `${fmtCentsAuto(b.net.perSetCents)} per $1 set, all-in` : 'at the depth available', tone: isNum(o.netUsd) ? (o.netUsd > 0 ? 'pos' : 'neg') : null };
+  const liq = b.liquidity || {};
+  return (
+    <article className={cx('o-card', `o-card-${o.class}`)} aria-labelledby={`o-${o.id}`}>
+      <header className="o-card-head">
+        <ClassBadge cls={o.class} label={o.classLabel} />
+        <span className="muted small">{KIND[o.kind]}</span>
+        <span className="row-tight">{o.venues.map((v) => <VenueBadge key={v} venue={v} />)}</span>
+        <UrgencyBadge time={t} />
+        {o.live && !o.live.gone && <Badge tone="success" icon="radio" tip={`Re-priced from Polymarket’s live order book ${fmtAge(Math.max(0, now - o.live.at))} ago.`}>Live book</Badge>}
+        {o.live && o.live.gone && <Badge tone="warning" icon="triangle-alert" tip="The live Polymarket book no longer supports this set. It drops off at the next check if it doesn’t come back.">Gone on live book</Badge>}
+        <span className="muted small o-age">checked {fmtAge(Math.max(0, now - o.evaluatedAt))} ago</span>
+      </header>
+      <h3 className="o-card-title" id={`o-${o.id}`}><a href={diineHref.opportunity(o.id)}>{o.title}</a></h3>
+      {b.what && <p className="o-what">{b.what}</p>}
+      {b.why && <p className="o-why">{b.why}</p>}
+      <dl className="o-kpis">
+        <Kpi k={value ? 'Modeled edge' : 'Net after fees'} v={net.v} sub={net.sub} tone={net.tone} tip={value ? 'Fair value minus the ask and taker fee, per contract, from the calibration model. An expectation over many such bets, not a locked-in profit.' : 'Payout minus the cost of every leg and the venues’ taker fees, at the depth in the books when checked.'} />
+        <Kpi k="Return" v={fmtPct(o.returnPct, value ? 1 : 2)} sub={isNum(o.annualizedPct) ? <>{fmtPct(o.annualizedPct, 1)} a year{o.beatsRiskFree === false ? <span className="o-flag"> · below bills</span> : null}</> : value ? 'of the cost, if the model is right' : null} />
+        <Kpi k="Liquidity" v={isNum(liq.sets) && liq.sets > 0 ? `${fmtInt(Math.floor(liq.sets))} sets` : isNum(o.depthUsd) ? fmtUsd(o.depthUsd, { compact: true }) : DASH} sub={isNum(o.capitalUsd) ? `${fmtUsd(o.capitalUsd, { compact: true })} capital` : value ? 'within 1¢ of the ask' : null} />
+        <Kpi k={o.kind === 'pair' ? 'Kalshi / Polymarket' : value ? 'Market / fair' : o.kind === 'basket' ? 'Outcome prices' : 'Probability'} v={probText(o)} sub={value ? <FairValue fair={value.fair} compact /> : o.kind === 'pair' && isNum(o.priceDiffPp) ? `${Math.abs(o.priceDiffPp).toFixed(1)} pp apart` : o.kind === 'basket' && b.marketProb && isNum(b.marketProb.sumBids) ? `Yes asks summed; bids ${fmtCentsAuto(b.marketProb.sumBids)}` : null} />
+        <Kpi k="Seen for" v={t ? mins(t.persistedMinutes) : DASH} sub={t ? `${t.checks} ${t.checks === 1 ? 'check' : 'checks'}${isNum(t.typicalLifeMinutes) ? ` · similar lasted ${mins(t.typicalLifeMinutes)}` : ''}` : null} tip={t ? t.text : null} />
+      </dl>
+      <div className="o-card-foot">
+        <details className="o-more">
+          <summary>Confidence: <strong>{conf.label || DASH}</strong> · {passed} of {conf.checks.length} checks pass</summary>
+          <ul className="o-checks">{conf.checks.map((c) => <li key={c.text} className={c.ok ? 'is-ok' : 'is-no'}><Icon n={c.ok ? 'circle-check' : 'circle-x'} size={14} /><span>{c.text}</span></li>)}</ul>
+          <p className="muted small">{conf.basis}</p>
+        </details>
+        {b.steps && b.steps.length > 0 && (
+          <details className="o-more">
+            <summary>How to evaluate or execute ({b.steps.length} steps)</summary>
+            <ol className="o-steps">{b.steps.map((x) => <li key={x}>{x}</li>)}</ol>
+            <p className="muted small">Banthom never places orders. These are checks for a person to make.</p>
+          </details>
+        )}
+        <div className="o-links">
+          <Button size="sm" variant="secondary" href={diineHref.opportunity(o.id)} iconRight="arrow-right">Full analysis</Button>
+          {o.markets.filter((m) => m.url).slice(0, o.kind === 'basket' ? 1 : 2).map((m) => <Button key={m.id} size="sm" variant="ghost" href={m.url} target="_blank" rel="noopener noreferrer" iconRight="external-link">{venueName(m.venue)}</Button>)}
+        </div>
+      </div>
+    </article>
+  );
+}
 
 function Arbitrage() {
   const [cls, setCls] = useState('all');
@@ -258,8 +352,10 @@ function Arbitrage() {
   const [qInput, setQInput] = useState('');
   const q = useDebounced(qInput, 250);
   const { data, error, loading, retry } = usePolled(DAPI.opportunities({ class: cls, venue, q }), 30000, { keep: true });
+  useLive(['cycle', 'opportunity'], () => retry());
   const now = useRealNow();
   const rows = data ? data.rows : [];
+  const cal = data && data.calibration;
   return (
     <>
       <Panel flush className="live-table-panel" title="Opportunities" level={2}
@@ -283,29 +379,13 @@ function Arbitrage() {
           </EmptyState>
         ) : (
           <ul className="o-list">
-            {rows.map((o) => (
-              <li key={o.id} className="o-item">
-                <div className="o-head">
-                  <ClassBadge cls={o.class} label={o.classLabel} />
-                  <span className="muted small">{KIND[o.kind]}</span>
-                  <span className="row-tight">{o.venues.map((v) => <VenueBadge key={v} venue={v} />)}</span>
-                  <span className="muted small o-age">checked {fmtAge(Math.max(0, now - o.evaluatedAt))} ago</span>
-                </div>
-                <a className="o-title" href={diineHref.opportunity(o.id)}>{o.title}</a>
-                <p className="o-summary">{o.summary}</p>
-                <dl className="o-facts">
-                  <div><dt>Net after fees</dt><dd className={cx('num', isNum(o.netUsd) && (o.netUsd > 0 ? 'pos' : 'neg'))}>{fmtUsd(o.netUsd, { cents: true })}</dd></div>
-                  <div><dt>Capital</dt><dd className="num">{fmtUsd(o.capitalUsd)}</dd></div>
-                  <div><dt>Return</dt><dd className="num">{fmtPct(o.returnPct, 2)}</dd></div>
-                  <div><dt>A year</dt><dd className="num">{fmtPct(o.annualizedPct, 1)}{o.beatsRiskFree === false ? <span className="o-flag"> below bills</span> : null}</dd></div>
-                  <div><dt>Lockup</dt><dd className="num">{fmtDays(o.lockupDays)}</dd></div>
-                  <div><dt>Gap</dt><dd className="num">{isNum(o.priceDiffPp) ? `${o.priceDiffPp > 0 ? '+' : o.priceDiffPp < 0 ? '−' : ''}${Math.abs(o.priceDiffPp).toFixed(1)} pp` : DASH}</dd></div>
-                </dl>
-              </li>
-            ))}
+            {rows.map((o) => <li key={o.id}><OpportunityCard o={o} now={now} /></li>)}
           </ul>
         )}
       </Panel>
+      {cal && !Object.values(cal.value || {}).some(Boolean) && (
+        <p className="muted small d-pad-x"><Icon n="sigma" size={14} /> Directional value opportunities are off: no venue’s calibration has yet passed both out-of-sample tests (better than the raw price, and profitable after costs). {fmtInt(cal.markets || 0)} resolved markets sampled so far. <a href={diineHref.model}>Details</a></p>
+      )}
       {data && data.mismatched && data.mismatched.length > 0 && (
         <Banner tone="info" icon="git-compare" title={`${data.mismatched.length} suggested ${data.mismatched.length === 1 ? 'pair looks' : 'pairs look'} mismatched.`}>
           Their prices add up to about $1 while far apart, so the two contracts probably pay on opposite outcomes. They are left out of opportunities until a reviewer fixes them: {data.mismatched.slice(0, 3).map((m) => m.markets.map((x) => `${venueName(x.venue)} “${x.multi ? x.label : x.eventTitle}”`).join(' vs ')).join('; ')}{data.mismatched.length > 3 ? '; …' : ''}.
@@ -516,7 +596,7 @@ function ModelView({ status }) {
               <table className="table table-compact d-val">
                 <caption className="sr-only">Backtest results by model</caption>
                 <thead>
-                  <tr><th scope="col">Model</th><th scope="col" className="num">Flags</th><th scope="col" className="num">Per 100 market-days</th><th scope="col">Late</th><th scope="col">Move after 24 h</th><th scope="col">Flagged side won</th><th scope="col">Edge over the price</th></tr>
+                  <tr><th scope="col">Model</th><th scope="col" className="num">Flags</th><th scope="col" className="num">Per 100 market-days</th><th scope="col">Late</th><th scope="col">Move after 24 h</th><th scope="col">Flagged side won</th><th scope="col">Edge over the price</th><th scope="col">Net return<InfoTip text="Simulated return per dollar of buying the flagged side at the checkpoint price plus an assumed 1¢ half-spread and the venue’s taker fee, held to resolution (90% interval). The replay has no historical order books, so the spread is an assumption." label="Net return" pos="bottom" /></th></tr>
                 </thead>
                 <tbody>
                   <BtRow label={`Model ${status.model}`} s={bt.current} />
@@ -541,6 +621,8 @@ function ModelView({ status }) {
           </>
         )}
       </Panel>
+      <CalibrationPanel />
+      <HealthPanel />
       <Panel className="s-12" title="Data sources" level={2} sub="Every figure in DIINE comes from these public, keyless endpoints, called at a slow pace that stays well inside each venue’s published rate limits.">
         <div className="table-scroll">
           <table className="table table-compact">
@@ -563,7 +645,9 @@ function ModelView({ status }) {
         <ul className="d-bullets">
           <li><strong>Kalshi</strong> public Trade API v2: markets (status, schedule, results), events, hourly candlesticks, order books and the public trade tape (no account identifiers).</li>
           <li><strong>Polymarket</strong> Gamma API (markets, resolution state, fee schedules), CLOB (order books) and Data API v2 (trade tape with public wallet addresses, price history, wallet activity, positions and profile statistics).</li>
-          <li>Not connected: a news or announcement feed, historical order-book snapshots, and account data behind Kalshi trades. Checks that would need them are shown as unavailable rather than estimated.</li>
+          <li><strong>News timing</strong>: the GDELT DOC 2.0 API (free, keyless), searched with keywords from the market’s title for candidate findings and large repricings only, at one request every few seconds.</li>
+          <li><strong>Live order books</strong>: Polymarket’s public market WebSocket, for the Polymarket legs of current opportunities. Kalshi’s WebSocket needs an API key and isn’t connected.</li>
+          <li>Not connected: historical order-book snapshots, and account data behind Kalshi trades. Checks that would need them are shown as unavailable rather than estimated.</li>
         </ul>
       </Panel>
     </div>
@@ -592,10 +676,108 @@ function BtRow({ label, s, control }) {
       <td>{numCI(s.move24, ' pp')}</td>
       <td>{pctCI(s.agree, s.agreeLo, s.agreeHi)}</td>
       <td>{numCI(s.edge, '¢')}</td>
+      <td>{s.netReturn && isNum(s.netReturn.mean) ? <>{(s.netReturn.mean * 100).toFixed(1)}%{isNum(s.netReturn.lo) ? <span className="muted"> ({(s.netReturn.lo * 100).toFixed(1)} to {(s.netReturn.hi * 100).toFixed(1)})</span> : null}</> : DASH}</td>
     </tr>
+  );
+}
+
+// ---------------------------------------------------------------- Calibration
+const VN2 = { kalshi: 'Kalshi', polymarket: 'Polymarket' };
+const f4 = (x) => (isNum(x) ? x.toFixed(4) : DASH);
+function Reliability({ bins, label }) {
+  const S = 200;
+  const P = 24;
+  const sc = (v) => P + v * (S - 2 * P);
+  const pts = (list, cls, shape) => (list || []).map((b) => {
+    const r = Math.max(2.5, Math.min(9, Math.sqrt(b.weight) * 1.2));
+    const cx0 = sc(b.predicted);
+    const cy0 = S - sc(b.observed);
+    return shape === 'sq' ? <rect key={`${cls}${b.lo}`} className={cls} x={cx0 - r} y={cy0 - r} width={2 * r} height={2 * r} /> : <circle key={`${cls}${b.lo}`} className={cls} cx={cx0} cy={cy0} r={r} />;
+  });
+  return (
+    <svg viewBox={`0 0 ${S} ${S}`} className="d-rel" role="img" aria-label={label}>
+      <rect x={P} y={P} width={S - 2 * P} height={S - 2 * P} className="d-rel-frame" />
+      <line x1={sc(0)} y1={S - sc(0)} x2={sc(1)} y2={S - sc(1)} className="d-rel-diag" />
+      {[0, 0.5, 1].map((v) => <text key={`x${v}`} x={sc(v)} y={S - 6} className="d-rel-tick" textAnchor="middle">{Math.round(v * 100)}</text>)}
+      {[0, 0.5, 1].map((v) => <text key={`y${v}`} x={6} y={S - sc(v) + 3} className="d-rel-tick">{Math.round(v * 100)}</text>)}
+      {pts(bins.market, 'd-rel-mkt', 'c')}
+      {pts(bins.model, 'd-rel-mod', 'sq')}
+    </svg>
+  );
+}
+function CalVenue({ venue, r }) {
+  const o = r.oos;
+  const g = r.gate;
+  const ret = r.returns;
+  const ci = (x) => (isNum(x.lo) ? ` (90% ${f4(x.lo)} to ${f4(x.hi)})` : '');
+  return (
+    <section className="d-cal-venue" aria-labelledby={`cal-${venue}`}>
+      <h3 className="d-h3" id={`cal-${venue}`}>{VN2[venue]}
+        <Badge tone={g.fairValue ? 'success' : 'muted'} size="sm">{g.fairValue ? 'Fair probabilities on' : 'Fair probabilities off'}</Badge>
+        <Badge tone={g.value ? 'success' : 'muted'} size="sm">{g.value ? 'Directional value on' : 'Directional value off'}</Badge>
+      </h3>
+      <p className="muted small">{fmtInt(r.samples)} samples from {fmtInt(r.markets)} resolved {r.markets === 1 ? 'market' : 'markets'} in {fmtInt(r.events)} {r.events === 1 ? 'event' : 'events'}.{o ? ` Out of sample: ${fmtInt(o.markets)} markets, ${fmtInt(o.events)} events; ${Math.round(o.baseRate * 100)}% resolved Yes.` : ''}</p>
+      {o ? (
+        <div className="d-cal-grid">
+          <div className="table-scroll">
+            <table className="table table-compact">
+              <caption className="sr-only">{VN2[venue]} out-of-sample scores, lower is better</caption>
+              <thead><tr><th scope="col">Score (lower is better)</th><th scope="col" className="num">Market price</th><th scope="col" className="num">Corrected</th><th scope="col">Difference</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Brier score</th><td className="num">{f4(o.brier.market)}</td><td className="num">{f4(o.brier.model)}</td><td className={cx(o.brier.hi < 0 && 'pos')}>{isNum(o.brier.diff) ? o.brier.diff.toFixed(4) : DASH}<span className="muted">{ci(o.brier)}</span></td></tr>
+                <tr><th scope="row">Log loss</th><td className="num">{f4(o.logLoss.market)}</td><td className="num">{f4(o.logLoss.model)}</td><td className={cx(o.logLoss.hi < 0 && 'pos')}>{isNum(o.logLoss.diff) ? o.logLoss.diff.toFixed(4) : DASH}<span className="muted">{ci(o.logLoss)}</span></td></tr>
+                <tr><th scope="row">Calibration error (ECE)</th><td className="num">{f4(o.ece.market)}</td><td className="num">{f4(o.ece.model)}</td><td className="muted">{DASH}</td></tr>
+                <tr><th scope="row">Base rate only (Brier)</th><td className="num">{f4(o.brier.climatology)}</td><td colSpan={2} className="muted small">the same rate of Yes for every market, for scale</td></tr>
+              </tbody>
+            </table>
+            {ret && <p className="small">Simulated bets out of sample: <span className="num">{fmtInt(ret.bets)}</span>{ret.bets ? <>, {Math.round(ret.hitRate * 100)}% won, mean net return <span className={cx('num', ret.lo > 0 ? 'pos' : ret.hi < 0 ? 'neg' : null)}>{(ret.meanReturn * 100).toFixed(1)}%</span> per dollar{isNum(ret.lo) ? ` (90% ${(ret.lo * 100).toFixed(1)}% to ${(ret.hi * 100).toFixed(1)}%)` : ''}.</> : '.'} <span className="muted">{ret.rule}</span></p>}
+          </div>
+          <figure className="d-cal-fig">
+            <Reliability bins={o.bins} label={`Reliability diagram for ${VN2[venue]}: how often markets resolved Yes against the probability given, for the raw price and the corrected one.`} />
+            <figcaption className="muted small"><span className="d-rel-key d-rel-mkt" /> market price <span className="d-rel-key d-rel-mod is-sq" /> corrected · predicted (across) against resolved Yes (up), %; on the diagonal is perfectly calibrated</figcaption>
+          </figure>
+        </div>
+      ) : null}
+      {!g.fairValue && g.reasons.length > 0 && <ul className="d-bullets d-bullets-muted">{g.reasons.map((x) => <li key={x}>{x}</li>)}</ul>}
+      {g.fairValue && !g.value && g.valueReasons.length > 0 && <ul className="d-bullets d-bullets-muted">{g.valueReasons.map((x) => <li key={x}>{x}</li>)}</ul>}
+    </section>
+  );
+}
+function CalibrationPanel() {
+  const { data, error, loading } = usePolled(DAPI.calibration, 300000, { keep: true });
+  const venues = data ? Object.entries(data.venues || {}) : [];
+  return (
+    <Panel className="s-12" title="Calibration and fair probabilities" level={2}
+      sub="Does a price mean what it says? Resolved markets are sampled 6, 24, 72 and 168 hours before close. A Bayesian logistic correction of the price (centred on “the price is right”) is tested in time order: each block of markets is predicted by a model fitted only on markets that closed at least a day earlier. Fair probabilities appear only for a venue where the correction beat the raw price out of sample with its interval clear of zero; directional value also needs simulated bets that made money after spreads and fees.">
+      {loading && !data ? <Skeleton h={140} /> : error && !data ? <p className="muted">{error.message}</p> : !venues.length ? <p className="muted">No calibration yet.</p> : (
+        <>
+          {venues.map(([v, r]) => <CalVenue key={v} venue={v} r={r} />)}
+          <p className="muted small">Last sampled {data.lastRunAt ? fmtDateTimeShort(data.lastRunAt) : 'not yet'}{data.running ? ' (running now)' : ''}. Samples are weighted so each market counts once and each event by the square root of its markets; intervals come from resampling whole events. {data.lastError ? `Last error: ${data.lastError}` : ''}</p>
+        </>
+      )}
+    </Panel>
+  );
+}
+
+function HealthPanel() {
+  const { data } = usePolled(DAPI.health, 60000, { keep: true });
+  if (!data) return null;
+  const lb = data.liveBooks || {};
+  const nw = data.news || {};
+  const st = data.store || {};
+  return (
+    <Panel className="s-12" title="Live data and services" level={2} sub="The pieces that keep DIINE current, and how they’re doing right now.">
+      <dl className="d-health">
+        <div><dt>Live order books</dt><dd>{lb.enabled === false ? <span className="muted">{lb.reason || 'Off'}</span> : <>{lb.connected ? <Badge tone="success" size="sm" icon="radio">Connected</Badge> : <Badge tone="muted" size="sm">Not connected</Badge>} <span className="muted small">{fmtInt(lb.assets || 0)} Polymarket tokens · {fmtInt(lb.messages || 0)} messages · {fmtInt(lb.reconnects || 0)} reconnects</span></>}</dd></div>
+        <div><dt>News timing</dt><dd>{nw.enabled ? <><Badge tone={nw.pausedUntil > Date.now() ? 'warning' : 'success'} size="sm">{nw.pausedUntil > Date.now() ? 'Paused after errors' : 'On'}</Badge> <span className="muted small">{fmtInt(nw.ok || 0)} lookups, {fmtInt(nw.errors || 0)} errors{nw.lastError ? ` · last: ${nw.lastError.message}` : ''}</span></> : <span className="muted">Off</span>}</dd></div>
+        <div><dt>Store</dt><dd>{st.ok ? <><Badge tone="success" size="sm">SQLite</Badge> <span className="muted small">{fmtInt(st.samples || 0)} calibration samples{isNum(st.bytes) ? ` · ${st.bytes >= 1048576 ? `${(st.bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(st.bytes / 1024))} KB`}` : ''}</span></> : <span className="muted small">JSON files{st.reason ? ` (${st.reason})` : ''}</span>}</dd></div>
+        <div><dt>Server</dt><dd><span className="muted small">Node {data.node} · {fmtInt(data.memory.rssMb)} MB in use · up {fmtAge(data.uptimeSeconds * 1000)} · {fmtInt(data.stream.clients)} live page connections</span></dd></div>
+      </dl>
+    </Panel>
   );
 }
 const SOURCE_LABEL = {
   'kalshi-trades': 'Kalshi trades', 'kalshi-history': 'Kalshi candlesticks', 'kalshi-book': 'Kalshi order books', 'kalshi-state': 'Kalshi market status', 'kalshi-results': 'Kalshi results',
   'polymarket-trades': 'Polymarket trades (Data API)', 'polymarket-history': 'Polymarket price history', 'polymarket-book': 'Polymarket order books (CLOB)', 'polymarket-wallets': 'Polymarket wallet profiles (Data API)', 'polymarket-state': 'Polymarket market status (Gamma)', 'polymarket-results': 'Polymarket results (Gamma)',
+  'polymarket-wallet-record': 'Polymarket closed positions (Data API)', news: 'News coverage (GDELT DOC 2.0)',
 };

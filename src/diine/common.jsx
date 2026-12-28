@@ -23,6 +23,9 @@ export const DAPI = {
   findings: (p = {}) => `/api/diine/findings?${qs(p)}`,
   signals: (p) => `/api/diine/signals?${qs(p)}`,
   backtest: '/api/diine/backtest',
+  calibration: '/api/diine/calibration',
+  health: '/api/diine/health',
+  stream: '/api/diine/stream',
   opportunities: (p) => `/api/diine/opportunities?${qs(p)}`,
   opportunity: (id) => `/api/diine/opportunities/${encodeURIComponent(id)}`,
   validation: '/api/diine/validation',
@@ -46,6 +49,71 @@ export const diineHref = {
 export const diineLink = (hash = '') => `${DIINE_URL}${hash}`;
 
 export const useDiineStatus = () => usePolled(DIINE_ON ? DAPI.status : null, 30000);
+
+// ---------------------------------------------------------------- Live updates
+// One EventSource for the whole site (server-sent events from /api/diine/stream). Pages subscribe to the
+// event types they care about and refetch; polling stays on as the fallback.
+const live = { es: null, connected: false, listeners: new Set(), subs: 0, retry: null };
+function liveNotify(type, data) { for (const l of live.listeners) l(type, data); }
+function liveOpen() {
+  if (live.es || typeof window === 'undefined' || !window.EventSource || !DIINE_ON) return;
+  const es = new window.EventSource(DAPI.stream);
+  live.es = es;
+  es.addEventListener('open', () => { live.connected = true; liveNotify('status', { connected: true }); });
+  es.addEventListener('error', () => { live.connected = false; liveNotify('status', { connected: false }); });
+  for (const t of ['hello', 'cycle', 'opportunity']) es.addEventListener(t, (ev) => { let d = null; try { d = JSON.parse(ev.data); } catch { /* ignore */ } live.connected = true; liveNotify(t, d); });
+}
+export function useLive(types, onEvent) {
+  const [connected, setConnected] = React.useState(live.connected);
+  const ref = React.useRef(onEvent);
+  ref.current = onEvent;
+  const key = (types || []).join(',');
+  React.useEffect(() => {
+    liveOpen();
+    live.subs++;
+    const want = new Set(key.split(',').filter(Boolean));
+    let timer = null;
+    const l = (type, data) => {
+      if (type === 'status' || type === 'hello') setConnected(live.connected);
+      if (!want.has(type) || !ref.current) return;
+      // Coalesce bursts (several live book updates in a second) into one refetch.
+      clearTimeout(timer);
+      timer = setTimeout(() => ref.current && ref.current(type, data), 400);
+    };
+    live.listeners.add(l);
+    setConnected(live.connected);
+    return () => { clearTimeout(timer); live.listeners.delete(l); live.subs--; };
+  }, [key]);
+  return connected;
+}
+export function LiveDot({ connected }) {
+  return (
+    <span className={cx('d-live', connected && 'is-on')} data-tip={connected ? 'Live: pages update as soon as a scan finishes or a live order book changes an opportunity.' : 'Live updates unavailable; pages refresh every 30 seconds.'}>
+      <span className="d-live-dot" aria-hidden="true" />{connected ? 'Live' : 'Polling'}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- Fair value
+// The calibration model's estimate, shown only when its out-of-sample test passed for the venue.
+export function FairValue({ fair, mid, compact }) {
+  if (!fair) return <span className="muted small">No estimate{compact ? '' : ': the calibration hasn’t yet beaten the market price out of sample for this venue (see Model and validation).'}</span>;
+  if (fair.outOfDomain) return <span className="muted small">No estimate: {fair.note ? fair.note.charAt(0).toLowerCase() + fair.note.slice(1) : 'outside the fitted range.'}</span>;
+  const diff = isNum(mid) ? fair.q - mid : null;
+  return (
+    <span className="d-fair">
+      <span className="num">{fair.q.toFixed(1)}%</span>
+      <span className="muted small"> (90% {fair.lo.toFixed(1)}–{fair.hi.toFixed(1)}%)</span>
+      {isNum(diff) && Math.abs(diff) >= 0.5 && !compact ? <span className="small"> · {diff > 0 ? 'above' : 'below'} the price by {Math.abs(diff).toFixed(1)} pp</span> : null}
+    </span>
+  );
+}
+
+const URG_TONE = { High: 'warning', Medium: 'info', Low: 'muted' };
+export function UrgencyBadge({ time }) {
+  if (!time) return null;
+  return <Badge tone={URG_TONE[time.urgency] || 'muted'} icon="timer" tip={time.text}>{time.urgency === 'High' ? 'Time-sensitive' : time.urgency === 'Medium' ? 'Check soon' : 'Not urgent'}</Badge>;
+}
 
 // ---------------------------------------------------------------- Brand
 export function DiineMark({ size = 28 }) {
@@ -110,11 +178,12 @@ export function TypeChips({ types, max = 2 }) {
   );
 }
 
-const CLASS_TONE = { arbitrage: 'success', unconfirmed: 'warning', mispricing: 'info' };
+const CLASS_TONE = { arbitrage: 'success', unconfirmed: 'warning', mispricing: 'info', value: 'accent' };
 export const CLASS_HELP = {
   arbitrage: 'A hedged set that is positive after taker fees, spreads and order-book depth, with both contracts verified as the same question, fresh order books, exactly modeled fees and a return above Treasury bills over the lockup. Still a model: prices can move before orders fill.',
   unconfirmed: 'Positive after fees on paper, but something is unconfirmed or not worth the capital: the pair is unverified, a book is stale, a fee is estimated, the outcome set relies on venue rules, or the return is below Treasury bills. Check before acting.',
   mispricing: 'Prices disagree by more than usual, but no hedged set of orders is profitable after spreads and fees. Not arbitrage.',
+  value: 'A single-market, directional position whose price differs from the calibration model’s fair value by more than the spread and fee. Listed only for a venue whose calibration beat the raw price, and whose simulated bets made money after costs, in time-ordered out-of-sample tests. Not hedged: the full stake is at risk.',
 };
 export function ClassBadge({ cls, label }) {
   return <Badge tone={CLASS_TONE[cls] || 'muted'} tip={CLASS_HELP[cls]}>{label || cls}</Badge>;

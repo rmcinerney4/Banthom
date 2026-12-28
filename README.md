@@ -69,8 +69,23 @@ check. Arbitrage is kept separate: hedged pairs and outcome sets after fees, spr
 beat Treasury bills over their lockup to count as confirmed. It runs on the same public, keyless venue
 APIs, through its own slow request lanes. Wallets are shown only as public Polygon addresses.
 
-- Code: `server/diine/` (detection model, statistics, opportunity maths, validation, backtest, engine,
-  optional AI summary) and `src/diine/`. The previous model (0.1) still runs alongside for comparison.
+Model 0.3 adds:
+
+- news timing from GDELT, for candidate findings
+- wallet track records from positions closed before the trade
+- a calibration of each venue's prices on resolved markets, tested in time order with Brier score, log loss
+  and calibration error
+- fair probabilities and directional value, shown only where that test passes
+- a brief on every opportunity: what, why, money, liquidity, a confidence checklist, time sensitivity,
+  steps and links
+- live updates: server-sent events, and Polymarket's public order-book WebSocket
+- a SQLite store using Node's built-in `node:sqlite`, so there is nothing to install
+
+- Code: `server/diine/` and `src/diine/`.
+  - `server/diine/` holds the detection model, statistics, calibration, news timing, live books, briefs,
+    opportunity maths, validation, backtest, store, the engine and the optional AI summary.
+  - The previous model (0.1) still runs alongside for comparison.
+- Health: `/api/diine/health`. Live events: `/api/diine/stream`.
 - Detection history and backtest results are saved next to `REVIEWS_FILE` (on the Railway volume in production).
 - `DIINE_ENABLED=false` switches it off; `ANTHROPIC_API_KEY` turns on optional AI summaries.
 - Full description, scores, classes, validation, backtest, sources and limits: `docs/diine.md`.

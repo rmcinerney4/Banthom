@@ -3,12 +3,59 @@ import React from 'react';
 import { Icon, Button, Badge, Panel, EmptyState, Banner, PageHeader, Skeleton, VenueBadge, KeyValue, InfoTip } from '../ui/core.jsx';
 import { usePolled, useRealNow, venueName } from '../data/live.js';
 import { fmtAge, fmtInt, fmtCentsAuto, fmtDateShort, fmtTimeSec, cx, isNum, DASH } from '../lib/format.js';
-import { DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ClassBadge, CLASS_HELP, ConfidenceBadge, ResearchNote, useDiineTitle, bMarket, bCompare, bEvent } from './common.jsx';
+import { DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ClassBadge, CLASS_HELP, ConfidenceBadge, ResearchNote, useDiineTitle, bMarket, bCompare, bEvent, useLive, UrgencyBadge, FairValue } from './common.jsx';
 
-const KIND = { pair: 'Kalshi–Polymarket pair', basket: 'Outcome set on one venue', lag: 'Cross-venue lag' };
+const KIND = { pair: 'Kalshi–Polymarket pair', basket: 'Outcome set on one venue', lag: 'Cross-venue lag', value: 'Single market, directional' };
+
+function BriefPanel({ o }) {
+  const b = o.brief;
+  if (!b) return null;
+  const t = b.time || {};
+  return (
+    <Panel title="At a glance" level={2} className="o-brief">
+      <p className="o-what">{b.what}</p>
+      <p className="o-why">{b.why}</p>
+      <dl className="o-brief-grid">
+        <div><dt>Market probability</dt><dd>{b.marketProb ? b.marketProb.text : DASH}</dd></div>
+        <div><dt>Fair probability</dt><dd>{b.fair ? <><span className="num">{b.fair.cents.toFixed(1)}%</span> Yes <span className="muted small">(90% {b.fair.lo.toFixed(1)}–{b.fair.hi.toFixed(1)}%). {b.fair.basis}</span></> : <span className="muted">Not estimated for {o.kind === 'value' ? 'this market' : 'hedged sets: they pay the same whichever way the question resolves'}.</span>}</dd></div>
+        <div><dt>Net return</dt><dd>{b.net && isNum(b.net.usd) ? <><span className={cx('num', b.net.usd > 0 ? 'pos' : 'neg')}>{fmtUsd(b.net.usd, { cents: true })}</span> after fees ({fmtPct(b.net.pct, 2)}{isNum(b.net.annualizedPct) ? `, ${fmtPct(b.net.annualizedPct, 1)} a year` : ''})</> : b.net && b.net.expected ? <><span className="num">{b.net.perContractCents.toFixed(1)}¢</span> expected per contract ({fmtPct(b.net.pct, 1)} of the cost), under the model</> : <span className="muted">None at current prices.</span>}</dd></div>
+        <div><dt>Liquidity</dt><dd>{b.liquidity ? b.liquidity.text : DASH}</dd></div>
+        <div><dt>Time sensitivity <UrgencyBadge time={t} /></dt><dd>{t.text}</dd></div>
+        <div><dt>Confidence <ConfidenceBadge level={b.confidence.label} /></dt><dd>
+          <ul className="o-checks">{b.confidence.checks.map((c) => <li key={c.text} className={c.ok ? 'is-ok' : 'is-no'}><Icon n={c.ok ? 'circle-check' : 'circle-x'} size={14} /><span>{c.text}</span></li>)}</ul>
+          <span className="muted small">{b.confidence.basis}</span></dd></div>
+      </dl>
+      {b.evidence && b.evidence.length > 0 && <><h3 className="d-h3">Evidence</h3><ul className="d-bullets">{b.evidence.map((x) => <li key={x}>{x}</li>)}</ul></>}
+      <h3 className="d-h3">Steps to evaluate or execute</h3>
+      <ol className="o-steps">{b.steps.map((x) => <li key={x}>{x}</li>)}</ol>
+      <p className="muted small">Banthom never places orders; these are checks for a person to make.</p>
+      {b.links && b.links.length > 0 && <p className="o-links">{b.links.map((l) => <Button key={l.href} size="sm" variant="ghost" href={l.href} target="_blank" rel="noopener noreferrer" iconRight="external-link">{l.label}</Button>)}</p>}
+    </Panel>
+  );
+}
+
+function ValueModel({ o }) {
+  const v = o.value;
+  const c = o.calibration || {};
+  if (!v) return null;
+  return (
+    <Panel className="s-6" title="Model estimate" level={2} sub="From the calibration model for this venue: price and time to close only.">
+      <KeyValue items={[
+        ['Side', v.side === 'yes' ? 'Yes' : 'No'],
+        ['Fair probability (Yes)', <FairValue fair={v.fair} mid={o.markets[0] && o.markets[0].mid} />],
+        ['Cost to buy', `${fmtCentsAuto(v.priceCents)} + ${v.feeCents.toFixed(2)}¢ fee = ${fmtCentsAuto(v.costCents)}`],
+        ['Modeled edge', <span className={cx('num', v.edgeCents > 0 ? 'pos' : 'neg')}>{v.edgeCents.toFixed(2)}¢ (90% {v.edgeLo.toFixed(2)} to {v.edgeHi.toFixed(2)}¢)</span>],
+        ['Draws with a positive edge', `${Math.round(v.posteriorPositive * 100)}%`, 'Share of 2,000 draws from the model’s parameter uncertainty (Monte Carlo) in which fair value exceeds the cost. Conditional on the model being right in form; not the chance this bet wins.'],
+        ['Out-of-sample record', c.oosMarkets ? `Brier ${c.brierMarket} → ${c.brierModel} on ${fmtInt(c.oosMarkets)} markets; simulated bets ${(c.meanReturn * 100).toFixed(1)}% per dollar (90% ${(c.returnsLo * 100).toFixed(1)} to ${(c.returnsHi * 100).toFixed(1)}%, ${fmtInt(c.bets)} bets)` : DASH],
+        ['Depth', o.depthText || DASH],
+      ]} />
+    </Panel>
+  );
+}
 
 export function DiineOpportunity({ id }) {
   const { data: o, error, loading, retry } = usePolled(DAPI.opportunity(id), 60000, { keep: true });
+  useLive(['cycle', 'opportunity'], (type, d) => { if (type === 'cycle' || (d && d.id === id)) retry(); });
   const now = useRealNow();
   useDiineTitle(`${o ? o.title : 'Opportunity'}`);
   const crumbs = [{ label: 'Arbitrage', href: diineHref.arbitrage }, { label: 'Opportunity' }];
@@ -33,12 +80,14 @@ export function DiineOpportunity({ id }) {
       <PageHeader title={o.title} crumbs={crumbs}
         meta={<><ClassBadge cls={o.class} label={o.classLabel} /><Badge tone="muted">{KIND[o.kind]}</Badge>{o.venues.map((v) => <VenueBadge key={v} venue={v} full />)}<Badge tone={age > 5 * 60e3 ? 'warning' : 'muted'} icon="clock">Checked {fmtAge(age)} ago</Badge></>}
         actions={o.pairId ? <Button variant="secondary" href={bCompare(o.pairId)} iconRight="arrow-right">Compare the pair</Button> : o.eventId ? <Button variant="secondary" href={bEvent(o.eventId.split(':')[0], o.eventId.split(':').slice(1).join(':'))} iconRight="arrow-right">Event page</Button> : null} />
-      <Banner tone={o.class === 'arbitrage' ? 'info' : 'warning'} icon="shield" title={o.class === 'arbitrage' ? 'Modeled, not guaranteed.' : 'Not a confirmed arbitrage.'}>
+      <Banner tone={o.class === 'arbitrage' ? 'info' : 'warning'} icon="shield" title={o.class === 'arbitrage' ? 'Modeled, not guaranteed.' : o.class === 'value' ? 'A statistical, directional estimate.' : 'Not a confirmed arbitrage.'}>
         {CLASS_HELP[o.class]} Prices were read {fmtTimeSec(o.evaluatedAt)} and may already have moved. Banthom never places orders.
       </Banner>
+      <BriefPanel o={o} />
       {o.summary && <Panel title="Summary" level={2}><p className="f-summary">{o.summary}</p></Panel>}
       <div className="grid">
-        <Panel className="s-5" title="Economics" level={2} sub={best ? `${best.name}, at the depth in the books when checked.` : 'No set of orders was profitable after fees at the time of the check.'}>
+        {o.kind === 'value' && <ValueModel o={o} />}
+        {o.kind !== 'value' && <Panel className="s-5" title="Economics" level={2} sub={best ? `${best.name}, at the depth in the books when checked.` : 'No set of orders was profitable after fees at the time of the check.'}>
           <KeyValue items={[
             ['Sets the books can fill', best ? fmtInt(best.sets) : DASH, 'One set is one share or contract on every leg. Filling stops where the next set would cost more than it pays after fees.'],
             ['Payout if it settles as modeled', best ? fmtUsd(best.payoutUsd, { cents: true }) : DASH],
@@ -52,10 +101,10 @@ export function DiineOpportunity({ id }) {
             ['Maximum loss', fmtUsd(o.maxLossUsd, { cents: true }), 'If the legs settle differently from what the model assumes (for example the two venues resolve the question differently), every leg can lose.'],
             ['Confidence', <ConfidenceBadge level={o.confidence} />],
           ]} />
-        </Panel>
-        <Panel className="s-7" title="Legs" level={2} sub="What each order would buy, at which prices, and its fee.">
+        </Panel>}
+        {o.kind !== 'value' && <Panel className="s-7" title="Legs" level={2} sub="What each order would buy, at which prices, and its fee.">
           {best && best.legs ? <Legs o={o} best={best} /> : <LegsTop o={o} />}
-        </Panel>
+        </Panel>}
         <Panel className="s-6" title="Settlement compatibility" level={2}>
           <p>{o.compatibility}</p>
           {o.kind === 'pair' && <p className="muted small">A pair only hedges if both venues resolve the question the same way. Read both rulebooks: deadlines, data sources and edge cases (postponements, ties, revisions) often differ.</p>}

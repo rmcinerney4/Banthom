@@ -485,7 +485,7 @@ export async function feeInfo(id) {
   return { enabled: true, rate, exponent: 1, estimated: true, note: `No fee schedule on the market; ${ev.category} category rate assumed.` };
 }
 
-const dataCache = { trades: new Map(), stats: new Map(), wallet: new Map(), prev: new Map(), page: new Map(), closed: new Map() };
+const dataCache = { trades: new Map(), stats: new Map(), wallet: new Map(), prev: new Map(), page: new Map(), closed: new Map(), record: new Map() };
 
 function normTrade(x, yesTok) {
   const token = String(x.token_id || x.asset || '');
@@ -596,6 +596,27 @@ export function walletPrevActivity(address, tMs, { research: slow = true } = {})
   }, 1000);
 }
 
+// The wallet's track record before time t: positions it had closed by then (GET /v2/positions,
+// status=CLOSED, bounded by last_event_at so nothing after t is counted), up to 200 of the most recent.
+export function walletRecord(address, tMs, { research: slow = true } = {}) {
+  const a = address.toLowerCase();
+  const end = Math.floor(tMs / 1000) - 1;
+  return cached(dataCache.record, `${a}|${Math.floor(end / 3600)}`, 6 * 3600e3, async () => {
+    const data = await getJSON(DATA, '/v2/positions', { user: a, status: 'CLOSED', end, sort_by: 'TIMESTAMP', sort_direction: 'DESC', limit: 200 }, slow ? research : interactive);
+    let n = 0; let wins = 0; let pnl = 0; let cost = 0;
+    for (const r of (data && data.data) || []) {
+      const p = num(r.realized_pnl);
+      if (p == null) continue;
+      n++; if (p > 0) wins++; pnl += p;
+      cost += num(r.total_cost_usdc ?? r.entry_cost_usdc) || 0;
+    }
+    return { n, wins, pnl: Math.round(pnl * 100) / 100, cost: Math.round(cost * 100) / 100, truncated: !!(data && data.pagination && data.pagination.has_more), before: end * 1000 };
+  }, 1000);
+}
+
+// The Yes token of an open market (for the live order-book stream).
+export const yesTokenOf = (id) => yesToken(id);
+
 // Everything the wallet page shows: stats, recent activity and positions. Public data only.
 export function walletPage(address) {
   const a = address.toLowerCase();
@@ -662,14 +683,36 @@ export async function closedMarkets({ fromMs, toMs, limit = 40, minVolume = 2000
       const ev = eventOf(m);
       const yesNo = jsonList(m.outcomes).map(String);
       out.push({ id: String(m.id), conditionId: m.conditionId || m.condition_id, label: m.groupItemTitle || m.question || String(m.id), eventTitle: ev.title, category: ev.category,
-        closes: ts(m.closedTime || m.endDate || m.endDateIso), volume: num(m.volumeNum ?? m.volume), outcome, gameStart: ts(m.gameStartTime || null),
+        closes: ts(m.closedTime || m.endDate || m.endDateIso), opens: ts(m.startDate || m.startDateIso || null), volume: num(m.volumeNum ?? m.volume), outcome, gameStart: ts(m.gameStartTime || null),
         names: yesNo.length === 2 && yesNo[0].toLowerCase() !== 'yes' ? { yes: yesNo[0], no: yesNo[1] } : null });
       dataCache.closed.set(String(m.id), { closed: true, conditionId: m.conditionId || m.condition_id, version: m.version, positionIds: m.positionIds, clobTokenIds: m.clobTokenIds });
     }
     if (list.length < 100) break;
   }
-  while (dataCache.closed.size > 400) dataCache.closed.delete(dataCache.closed.keys().next().value);
+  while (dataCache.closed.size > 2000) dataCache.closed.delete(dataCache.closed.keys().next().value);
   return out.slice(0, limit * 3);
+}
+// Hourly prices of a resolved market from its listing (DIINE calibration): the Yes token's price history
+// over the last month, up to its close.
+export async function resolvedHistory(id, { closes } = {}) {
+  const m = dataCache.closed.get(String(id));
+  if (!m) throw new HttpError(404, 'Unknown closed market');
+  const token = tokensOf(m)[0];
+  if (!token) throw new HttpError(404, 'No token for this market');
+  const points = [];
+  let cursor = '';
+  for (let page = 0; page < 5; page++) {
+    const data = await getJSON(DATA, '/v2/prices-history', cursor ? { token_id: token, cursor } : { token_id: token, interval: '1m', bucket_seconds: 3600 }, research);
+    for (const p of data.data || []) {
+      const t = num(p.timestamp);
+      const v = cents(p.price);
+      if (t != null && v != null && v >= 0 && v <= 100 && (!closes || t * 1000 <= closes)) points.push({ t: t * 1000, mid: v });
+    }
+    const pg = data.pagination || {};
+    if (!pg.has_more || !pg.next_cursor) break;
+    cursor = pg.next_cursor;
+  }
+  return points.sort((a, b) => a.t - b.t);
 }
 // Trades for a resolved market from the backtest's own listing (no Gamma lookup needed).
 export function closedTrades(id, { sinceMs, untilMs, maxPages = 5 } = {}) {
