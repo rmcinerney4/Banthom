@@ -29,7 +29,8 @@ export function parseFraction(s) {
 
 // The decision sentence of an FOMC statement (HTML or text).
 export function parseFomcStatement(html, { url = null, publishedAt = null } = {}) {
-  const text = String(html).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&#8209;|&#x2011;/g, '-').replace(/\s+/g, ' ');
+  // Fed statements write ranges with non-breaking hyphens (U+2011: "3‑1/2 to 3‑3/4 percent"), as characters or entities.
+  const text = String(html).replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&#82(0[89]|1[0-3]);|&#x201[0-5];|&minus;/gi, '-').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ');
   const FR = '(\\d+(?:-\\d+\\/\\d+)?|\\d+\\/\\d+)';
   let m = new RegExp(`decided to (lower|raise|reduce|increase) the target range for the federal funds rate by ${FR} percentage point(?:s)? to ${FR} to ${FR} percent`, 'i').exec(text);
   if (m) {

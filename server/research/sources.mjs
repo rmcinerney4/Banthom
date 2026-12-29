@@ -1,6 +1,6 @@
 // Official and market data sources for DIINE's research engine. All free and keyless except SEC EDGAR,
 // which asks automated users to declare a contact (name and email) in the User-Agent: that source stays
-// off until DIINE_SEC_CONTACT is set.
+// off until DIINE_CONTACT (a name and email) is set.
 //
 //   Federal Reserve press releases   https://www.federalreserve.gov/feeds/press_all.xml (RSS)
 //   BLS release calendar             https://www.bls.gov/schedule/news_release/bls.ics (iCalendar, Eastern Time)
@@ -10,7 +10,10 @@
 //
 // Each source has its own slow lane, cache and health counters. Failures are reported, never filled in.
 const env = process.env;
-const UA = `Banthom-DIINE/1.0 (prediction-market research; +https://github.com/rmcinerney4/banthom)${env.DIINE_SEC_CONTACT ? ` ${env.DIINE_SEC_CONTACT}` : ''}`;
+// A contact for automated access (name and email). The SEC requires one; bls.gov asks for one too and may
+// refuse scripted requests without it. DIINE_SEC_CONTACT is the older name.
+const CONTACT = (env.DIINE_CONTACT || env.DIINE_SEC_CONTACT || '').trim();
+const UA = `Banthom-DIINE/1.0 (prediction-market research; +https://github.com/rmcinerney4/banthom)${CONTACT ? ` ${CONTACT}` : ''}`;
 const BASES = {
   fed: env.DIINE_FED_BASE || 'https://www.federalreserve.gov',
   blsWeb: env.DIINE_BLS_WEB_BASE || 'https://www.bls.gov',
@@ -22,7 +25,7 @@ export const SOURCES = {
   fed: { label: 'Federal Reserve press releases (RSS)', url: 'https://www.federalreserve.gov/feeds/press_all.xml', tier: 1, enabled: env.DIINE_FED !== 'false' },
   blsCalendar: { label: 'BLS release calendar (iCalendar)', url: 'https://www.bls.gov/schedule/news_release/bls.ics', tier: 1, enabled: env.DIINE_BLS !== 'false' },
   blsData: { label: 'BLS Public Data API v1', url: 'https://www.bls.gov/developers/', tier: 1, enabled: env.DIINE_BLS !== 'false' },
-  sec: { label: 'SEC EDGAR current 8-K filings (Atom)', url: 'https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K', tier: 1, enabled: !!env.DIINE_SEC_CONTACT && env.DIINE_SEC !== 'false', needs: env.DIINE_SEC_CONTACT ? null : 'Set DIINE_SEC_CONTACT to a name and email: the SEC requires automated users to declare one.' },
+  sec: { label: 'SEC EDGAR current 8-K filings (Atom)', url: 'https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K', tier: 1, enabled: !!CONTACT && env.DIINE_SEC !== 'false', needs: CONTACT ? null : 'Set DIINE_CONTACT to a name and email: the SEC requires automated users to declare one.' },
   coinbase: { label: 'Coinbase Exchange public candles', url: 'https://docs.cdp.coinbase.com/exchange/reference/exchangerestapi_getproductcandles', tier: 2, enabled: env.DIINE_COINBASE !== 'false' },
 };
 export const health = Object.fromEntries(Object.keys(SOURCES).map((k) => [k, { ok: 0, errors: 0, lastOkAt: null, lastError: null }]));
@@ -114,7 +117,11 @@ export function parseIcs(text) {
       const key = l.slice(0, i); const val = l.slice(i + 1);
       if (key.startsWith('DTSTART')) {
         const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(val.trim());
-        if (m) ev.at = m[7] ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) : easternToUtc(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+        if (m) {
+          ev.at = m[7] ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) : easternToUtc(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+          ev.date = [+m[1], +m[2], +m[3]];
+          ev.allDay = m[4] == null;
+        }
       } else if (key.startsWith('SUMMARY')) ev.summary = val.replace(/\\,/g, ',').replace(/\\;/g, ';').trim();
       else if (key.startsWith('DESCRIPTION')) ev.description = val.replace(/\\n/g, ' ').replace(/\\,/g, ',').trim().slice(0, 300);
     }
@@ -137,7 +144,12 @@ const BLS_KEYS = [
 export async function blsCalendar() {
   if (!SOURCES.blsCalendar.enabled) return [];
   return cached('bls-ics', 6 * 3600e3, async () => parseIcs(await get('blsCalendar', `${BASES.blsWeb}/schedule/news_release/bls.ics`, { spacingMs: 3000, accept: 'text/calendar,*/*' }))
-    .map((e) => { const k = BLS_KEYS.find(([, re]) => re.test(e.summary)); return { at: e.at, title: e.summary, key: k ? k[0] : null, source: 'bls.gov', tier: 1 }; })
+    .map((e) => {
+      const k = BLS_KEYS.find(([, re]) => re.test(e.summary));
+      // An all-day entry has no time: these releases come out at 8:30 am Eastern (BLS schedule), marked as assumed.
+      const at = e.allDay && k ? easternToUtc(e.date[0], e.date[1], e.date[2], 8, 30) : e.at;
+      return { at, title: e.summary, description: e.description || '', key: k ? k[0] : null, source: 'bls.gov', tier: 1, timeAssumed: !!(e.allDay && k) };
+    })
     .filter((e) => e.key).sort((a, b) => a.at - b.at));
 }
 

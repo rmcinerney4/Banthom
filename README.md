@@ -99,7 +99,7 @@ test, or "No recommendation".
 - **A latency study** measures how fast markets absorb scheduled releases.
 - **Pages:** Top, Developing, News, Smart money, Arbitrage, Watchlist, Performance, Research and Methodology.
 - **New sources** are all free and keyless: the Federal Reserve feed, the BLS calendar and data API, and
-  Coinbase candles. SEC EDGAR is opt-in, via `DIINE_SEC_CONTACT`.
+  Coinbase candles. SEC EDGAR is opt-in, via `DIINE_CONTACT`.
 
 - Code: `server/diine/`, `server/research/` and `src/diine/`.
   - `server/diine/` holds the detection model, statistics, calibration, news timing, live books, briefs,

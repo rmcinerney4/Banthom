@@ -41,6 +41,8 @@ test('sources: RSS, Atom and iCalendar parsing; Eastern Time conversion', () => 
   assert.equal(ev[0].at, Date.UTC(2027, 0, 13, 13, 30)); // 8:30 EST = 13:30 UTC
   assert.equal(ev[1].at, Date.UTC(2027, 6, 8, 12, 30));
   assert.equal(easternToUtc(2026, 7, 1, 8, 30), Date.UTC(2026, 6, 1, 12, 30)); // EDT
+  const allDay = parseIcs('BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20261210\r\nSUMMARY:Consumer Price Index\r\nDESCRIPTION:November 2026\r\nEND:VEVENT');
+  assert.equal(allDay[0].allDay, true);
 });
 
 test('facts: FOMC statements and market wording', () => {
@@ -50,6 +52,13 @@ test('facts: FOMC statements and market wording', () => {
   const hold = parseFomcStatement('the Committee decided to maintain the target range for the federal funds rate at 3-3/4 to 4 percent.', { publishedAt: Date.UTC(2027, 0, 27, 19) });
   assert.deepEqual([hold.action, hold.lower, hold.upper], ['hold', 3.75, 4]);
   assert.equal(parseFomcStatement('No decision text here.'), null);
+  // Wording of 2026 statements (federalreserve.gov), with the non-breaking hyphens they use.
+  const mar = parseFomcStatement('In support of its goals, the Committee decided to maintain the target range for the federal funds rate at 3\u20111/2 to 3\u20113/4 percent.');
+  assert.deepEqual([mar.action, mar.lower, mar.upper], ['hold', 3.5, 3.75]);
+  const sep = parseFomcStatement('The Committee decided to raise the target range for the federal funds rate by 1/4 percentage point to 3-3/4 to 4 percent, in support of the Federal Reserve&#8217;s dual mandate.');
+  assert.deepEqual([sep.action, sep.bps, sep.lower, sep.upper], ['hike', 25, 3.75, 4]);
+  assert.deepEqual(parseFomcStatement('the Committee decided to lower the target range for the federal funds rate by 1/4 percentage point to 4 to 4&#8209;1/4 percent.').upper, 4.25);
+  assert.equal(parseFomcStatement('Voting against this action were X and Y, who preferred to lower the target range for the federal funds rate by 1/4 percentage point at this meeting.'), null, 'dissents are not decisions');
   const ev = 'Fed decision in December 2026?';
   assert.equal(fomcImplication(cut, { eventTitle: ev, label: 'Cut 25bps' }), 'yes');
   assert.equal(fomcImplication(cut, { eventTitle: ev, label: 'Hold' }), 'no');

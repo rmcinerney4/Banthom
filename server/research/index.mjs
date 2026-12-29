@@ -186,7 +186,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
   }
   const fmtPct = (v) => (v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`);
   function refPeriod(e) {
-    const m = /for ([A-Z][a-z]+)\s+(\d{4})/.exec(`${e.title} ${e.description || ''}`);
+    const m = /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})\b/.exec(`${e.title} ${e.description || ''}`);
     const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
     if (m && months.includes(m[1].toLowerCase())) return { year: +m[2], month: months.indexOf(m[1].toLowerCase()) + 1 };
     const d = new Date(e.at);

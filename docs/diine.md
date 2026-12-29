@@ -125,7 +125,7 @@ Two production problems are also fixed here:
 
 1. **News intelligence** (`newsintel.mjs`, `sources.mjs`, `facts.mjs`).
    - **Sources.** The Federal Reserve press feed and the BLS release calendar. The BLS data API is read once
-     after each CPI or jobs release. SEC EDGAR 8-K filings are read only when `DIINE_SEC_CONTACT` is set,
+     after each CPI or jobs release. SEC EDGAR 8-K filings are read only when `DIINE_CONTACT` is set,
      because the SEC requires automated users to declare a contact. The GDELT articles the scanner already
      fetched are reused.
    - **Normalizing.** Every story keeps its source, its original publication time and when DIINE first saw it.
@@ -259,7 +259,7 @@ Two production problems are also fixed here:
 | Federal Reserve press feed (`/feeds/press_all.xml`) and statement pages | FOMC facts, official stories, release times | Free, public |
 | BLS release calendar (`bls.ics`) | Scheduled release times (Eastern Time) | Free, public |
 | BLS Public Data API v1 | CPI, core CPI, unemployment, payrolls after a release | Free, no key; small daily allowance (DIINE asks only after a release, one request for all series, cached six hours). v2 with a free key allows more |
-| SEC EDGAR current 8-K feed | Company filings as official stories | Free; requires a declared contact in the User-Agent (`DIINE_SEC_CONTACT`); 10 requests a second at most. Off until set |
+| SEC EDGAR current 8-K feed | Company filings as official stories | Free; requires a declared contact in the User-Agent (`DIINE_CONTACT`); 10 requests a second at most. Off until set |
 | Coinbase Exchange public candles | Spot and volatility for the crypto model | Free, public market data. Kalshi settles on the CF Benchmarks index, not Coinbase; the basis is in the interval |
 | Kalshi `/markets?event_ticker`, `?series_ticker`, candlesticks (1-minute and hourly, live and `/historical`) | Ladders with strikes and rules, the replay, the latency study | Already used; same public API |
 
