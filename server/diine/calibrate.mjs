@@ -476,8 +476,21 @@ export function createCalibration({ venues, store, file, log = console.log, perV
     }
   }
 
+  // How well a venue's raw prices have matched outcomes in one category (all samples, all horizons).
+  let effCache = { n: -1, map: new Map() };
+  function efficiency(venue, category) {
+    if (effCache.n !== st.samples.length) effCache = { n: st.samples.length, map: new Map() };
+    const key = `${venue}|${category}`;
+    if (effCache.map.has(key)) return effCache.map.get(key);
+    const rows = st.samples.filter((s) => s.venue === venue && s.category === category).map((s) => ({ ...s, w: 1, pm: s.p / 100 }));
+    const bs = bins(rows, 'pm');
+    const v = rows.length ? { venue, category, n: rows.length, markets: new Set(rows.map((r) => r.market)).size, ece: ece(bs), brier: round(rows.reduce((a, r) => a + brier(r.pm, r.y), 0) / rows.length, 4) } : { venue, category, n: 0 };
+    effCache.map.set(key, v);
+    return v;
+  }
   return {
     run,
+    efficiency,
     model: (venue) => st.models[venue] || null,
     status: () => ({ running: st.running, lastRunAt: st.lastRunAt, lastError: st.lastError, samples: st.samples.length, markets: st.seen.size,
       fairValue: Object.fromEntries(Object.entries(st.reports).map(([v, r]) => [v, r.gate.fairValue])), value: Object.fromEntries(Object.entries(st.reports).map(([v, r]) => [v, r.gate.value])) }),

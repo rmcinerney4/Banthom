@@ -9,16 +9,17 @@ import { fmtAge, fmtInt, fmtCentsAuto, fmtDateTimeShort, fmtTimeSec, cx, isNum, 
 import { SortHeader, rowKeyNav } from '../terminal/kit.jsx';
 import {
   DAPI, diineHref, fmtUsd, fmtPct, fmtDays, ClassBadge, CLASS_HELP, ActivityBadge, Dimensions, PriorityPill, FindingSpark, PricingCheck, DIM_INFO,
-  StatusStrip, useDiineTitle, bMarket, useLive, FairValue, UrgencyBadge,
+  StatusStrip, useDiineTitle, bMarket, useLive, FairValue, UrgencyBadge, RESEARCH_ON,
 } from './common.jsx';
+import { ResearchMethodology, LadderArbs } from './DiineResearch.jsx';
 
 const { useState, useEffect } = React;
 
 const VIEW_HEAD = {
-  findings: ['Findings', 'Trading that looks unusual against each market’s own history, after DIINE rules out the ordinary explanations it can check. Research leads, ranked; not accusations.'],
+  findings: ['Smart money', 'Trading that looks unusual against each market’s own history, after DIINE rules out the ordinary explanations it can check. Research leads, ranked; not accusations. A finding counts toward a recommendation only as one family of evidence.'],
   arbitrage: ['Arbitrage', 'Hedged price gaps between the same question on both venues, and outcome sets on one venue that cost less than they pay, after fees, spreads and order-book depth. Kept separate from activity monitoring.'],
-  markets: ['All analyzed markets', 'Every market DIINE analyzed in the last two days, with its classification and scores under both the current model and the previous one.'],
-  model: ['Model and validation', 'How findings are made and scored, how they have turned out since launch, and a backtest on resolved markets.'],
+  markets: ['Research: all analyzed markets', 'Every market DIINE analyzed in the last two days, with its classification and scores under both the current model and the previous one.'],
+  model: ['Methodology', 'How recommendations are made, which engines are validated, the qualification gates, the release-latency study, and how anomaly findings are scored and have turned out.'],
 };
 
 export function DiineHome({ view = 'findings', status, error }) {
@@ -358,6 +359,7 @@ function Arbitrage() {
   const cal = data && data.calibration;
   return (
     <>
+      {RESEARCH_ON && <LadderArbs />}
       <Panel flush className="live-table-panel" title="Opportunities" level={2}
         sub={`Every figure is after the venues’ published taker fees, at the depth in the order books when checked. Confirmed arbitrage also has to earn more than Treasury bills${data ? ` (${data.riskFreePct}% a year)` : ''} over the time the capital is locked up.`}>
         <div className="live-toolbar">
@@ -535,6 +537,7 @@ function ModelView({ status }) {
   const now = Date.now();
   return (
     <div className="grid">
+      {RESEARCH_ON && <ResearchMethodology />}
       <Panel className="s-12" title="How a finding is made" level={2} sub={`Model ${status.model}. Every comparison is against the same market’s own history; the cut-offs below are policy, to be tuned as the validation record grows.`}>
         <ol className="d-steps">
           <li><strong>Screen every open market</strong> from the live snapshot, without fetching anything: markets with too little volume, no quote, stale data, halted trading or a resolution under way, and markets decided in price long ago are set aside. The rest are ranked by volume weighted by remaining uncertainty and by recent movement in log-odds.</li>

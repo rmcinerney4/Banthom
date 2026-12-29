@@ -611,3 +611,50 @@ export async function feeInfo(ticker) {
   if (!s || s.feeType == null) return { type: 'quadratic', multiplier: 1, estimated: true, series: seriesTicker, note: 'Series fee fields missing; standard schedule assumed.' };
   return { type: s.feeType, multiplier: s.feeMultiplier ?? 1, estimated: false, series: seriesTicker };
 }
+
+// ---------------------------------------------------------------- DIINE research engine
+// Every market of one event with its strikes and rules (the snapshot keeps neither). One request.
+const ladderCache = new Map();
+export function eventMarketsDetail(eventTicker) {
+  return cached(ladderCache, eventTicker, 60e3, async () => {
+    const data = await getJSON('/markets', { event_ticker: eventTicker, limit: 200 }, research);
+    const now = Date.now();
+    return (data.markets || []).map((m) => withDerived(detailMarket(m, now)));
+  }, 40);
+}
+// Markets of one series (open, settled or both) closing inside a window, with strikes, rules and results.
+export async function seriesMarkets(series, { status, fromMs, toMs, maxPages = 5 } = {}) {
+  const out = [];
+  let cursor = '';
+  for (let page = 0; page < maxPages; page++) {
+    const data = await getJSON('/markets', { series_ticker: series, status, min_close_ts: fromMs ? Math.floor(fromMs / 1000) : null, max_close_ts: toMs ? Math.floor(toMs / 1000) : null, limit: 1000, cursor }, research);
+    const now = Date.now();
+    for (const m of data.markets || []) out.push(withDerived(detailMarket(m, now)));
+    cursor = data.cursor || '';
+    if (!cursor) break;
+  }
+  return out;
+}
+// Candles of any market (open or settled) between two times; interval 1, 60 or 1440 minutes.
+export async function candlesBetween(ticker, { event, fromMs, toMs, interval = 60 }) {
+  const series = String(event || '').split('-')[0];
+  if (!series) throw new HttpError(400, 'Series unknown');
+  const params = { start_ts: Math.floor(fromMs / 1000), end_ts: Math.floor(toMs / 1000), period_interval: interval };
+  let pts = [];
+  try { pts = parseCandles(await getJSON(`/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(ticker)}/candlesticks`, params, research)); } catch (err) { if (!(err instanceof HttpError) || err.status >= 500) throw err; }
+  if (!pts.length) pts = parseCandles(await getJSON(`/historical/markets/${encodeURIComponent(ticker)}/candlesticks`, params, research).catch(() => ({})));
+  return pts;
+}
+// Open events in the snapshot with several markets, most traded first (ladder candidates).
+export function ladderCandidates({ minMarkets = 4, limit = 30 } = {}) {
+  const out = [];
+  for (const [ev, tickers] of state.byEvent) {
+    if (tickers.length < minMarkets) continue;
+    const e = state.events.get(ev);
+    if (!e) continue;
+    let vol = 0;
+    for (const t of tickers) { const m = state.markets.get(t); if (m && m.vol24) vol += m.vol24; }
+    out.push({ event: ev, series: e.series, title: e.title, category: e.category, exclusive: e.exclusive, markets: tickers.length, vol24: vol });
+  }
+  return out.sort((a, b) => b.vol24 - a.vol24).slice(0, limit);
+}

@@ -10,15 +10,20 @@ import { DiineHome } from './DiineHome.jsx';
 import { DiineMarket } from './DiineMarket.jsx';
 import { DiineWallet } from './DiineWallet.jsx';
 import { DiineOpportunity } from './DiineOpportunity.jsx';
-import { DAPI, DIINE_ON, BANTHOM_URL, diineHref, MonitorBadge, useDiineTitle, DiineMark, useLive, LiveDot } from './common.jsx';
+import { DiineResearch, DiineRecommendation } from './DiineResearch.jsx';
+import { DAPI, DIINE_ON, RESEARCH_ON, BANTHOM_URL, diineHref, MonitorBadge, useDiineTitle, DiineMark, useLive, LiveDot } from './common.jsx';
 
 const { useEffect, useLayoutEffect, useRef } = React;
 
-// Old addresses (#anomalies, #opportunities) still work.
-const VIEW_ALIAS = { anomalies: 'findings', opportunities: 'arbitrage' };
+// Old addresses (#anomalies, #opportunities, #smart-money) still work.
+const VIEW_ALIAS = { anomalies: 'findings', opportunities: 'arbitrage', 'smart-money': 'findings', research: 'markets', methodology: 'model' };
+const RESEARCH_VIEWS = new Set(['top', 'developing', 'news', 'watchlist', 'performance']);
 export function parseDiine(raw) {
-  const h = VIEW_ALIAS[raw] || raw || 'findings';
+  const h = VIEW_ALIAS[raw] || raw || (RESEARCH_ON ? 'top' : 'findings');
+  if (RESEARCH_VIEWS.has(h)) return { page: 'research', view: h, nav: h };
   if (h === 'findings' || h === 'arbitrage' || h === 'markets' || h === 'model') return { page: 'home', view: h, nav: h };
+  let r = h.match(/^r-(r[a-z0-9]{6,20})$/);
+  if (r) return { page: 'rec', id: r[1], nav: 'top' };
   let m = h.match(/^m-(kalshi|polymarket)-(.+)$/);
   if (m) return { page: 'market', venue: m[1], id: m[2], nav: 'findings' };
   m = h.match(/^w-(0x[0-9a-fA-F]{40})$/);
@@ -29,15 +34,24 @@ export function parseDiine(raw) {
 }
 
 const NAV = [
-  { id: 'findings', label: 'Findings', short: 'Findings', icon: 'radar', href: diineHref.findings },
+  ...(RESEARCH_ON ? [
+    { id: 'top', label: 'Top opportunities', short: 'Top', icon: 'target', href: diineHref.top },
+    { id: 'developing', label: 'Developing', short: 'Developing', icon: 'hourglass', href: diineHref.developing },
+    { id: 'news', label: 'News intelligence', short: 'News', icon: 'newspaper', href: diineHref.news },
+  ] : []),
+  { id: 'findings', label: 'Smart money', short: 'Smart money', icon: 'radar', href: diineHref.findings },
   { id: 'arbitrage', label: 'Arbitrage', short: 'Arbitrage', icon: 'scale', href: diineHref.arbitrage },
-  { id: 'markets', label: 'All markets', short: 'Markets', icon: 'table', href: diineHref.markets },
-  { id: 'model', label: 'Model and validation', short: 'Model', icon: 'microscope', href: diineHref.model },
+  ...(RESEARCH_ON ? [
+    { id: 'watchlist', label: 'Watchlist', short: 'Watchlist', icon: 'bookmark', href: diineHref.watchlist },
+    { id: 'performance', label: 'Performance', short: 'Performance', icon: 'chart-line', href: diineHref.performance },
+  ] : []),
+  { id: 'markets', label: 'Research', short: 'Research', icon: 'table', href: diineHref.markets },
+  { id: 'model', label: 'Methodology', short: 'Method', icon: 'microscope', href: diineHref.model },
 ];
 
-function Header({ nav, status, live }) {
+function Header({ nav, status, live, research }) {
   const o = status && status.opportunities;
-  const count = { findings: status && status.classes ? status.classes.suspicious : null, arbitrage: o ? (o.arbitrage || 0) + (o.unconfirmed || 0) : null };
+  const count = { findings: status && status.classes ? status.classes.suspicious : null, arbitrage: o ? (o.arbitrage || 0) + (o.unconfirmed || 0) : null, top: research ? research.top.length : null, developing: research ? research.developing.length : null };
   return (
     <header className="ds-header">
       <div className="ds-header-in">
@@ -70,13 +84,14 @@ function Footer() {
       <div className="ds-footer-in">
         <p className="ds-footer-note">
           <Icon n="shield" size={14} />
-          <span>DIINE flags unusual trading for research. A finding is not evidence that anyone traded on inside information, its scores are indices for ranking evidence rather than probabilities, and nothing here is trading advice. Wallets appear only as public pseudonymous addresses; DIINE never infers who controls them.</span>
+          <span>DIINE is a research tool. Recommendations are analysis, not financial advice, and DIINE never places orders. Probabilities move away from the market only through models that passed out-of-sample tests; experimental estimates are labelled as such. Smart-money findings are not evidence that anyone traded on inside information. Wallets appear only as public pseudonymous addresses; DIINE never infers who controls them.</span>
         </p>
         <p className="ds-footer-links">
           <span>Data: Kalshi and Polymarket public APIs</span>
-          <a href={diineHref.model}>How scores work</a>
+          <a href={diineHref.model}>Methodology</a>
+          <a href={diineHref.performance}>Track record</a>
           <a href={`${BANTHOM_URL}#app-dashboard`}>Banthom terminal</a>
-          <a href={`${BANTHOM_URL}#methodology`}>Methodology</a>
+          <a href={`${BANTHOM_URL}#methodology`}>Banthom data methodology</a>
         </p>
       </div>
     </footer>
@@ -88,7 +103,7 @@ function NotFound() {
   return (
     <div className="page-stack">
       <PageHeader title="Page not found" />
-      <EmptyState title="There’s nothing at this address." action={<Button variant="secondary" href={diineHref.home}>Findings</Button>} />
+      <EmptyState title="There’s nothing at this address." action={<Button variant="secondary" href={diineHref.home}>Go to DIINE</Button>} />
     </div>
   );
 }
@@ -109,6 +124,7 @@ function Router() {
   const hash = useHash();
   const route = parseDiine(hash);
   const { data: status, error, retry } = usePolled(DIINE_ON ? DAPI.status : null, 30000, { keep: true });
+  const { data: research } = usePolled(DIINE_ON && RESEARCH_ON ? DAPI.research : null, 60000, { keep: true });
   const live = useLive(['cycle'], () => retry && retry());
   const first = useRef(true);
   useLayoutEffect(() => { window.scrollTo(0, 0); }, [hash]);
@@ -123,11 +139,13 @@ function Router() {
   else if (route.page === 'market') page = LIVE_VENUES[route.venue].enabled ? <DiineMarket key={`${route.venue}-${route.id}`} venue={route.venue} id={route.id} /> : <Off name={LIVE_VENUES[route.venue].name} />;
   else if (route.page === 'wallet') page = LIVE_VENUES.polymarket.enabled ? <DiineWallet key={route.id} address={route.id} /> : <Off name="Polymarket" />;
   else if (route.page === 'opportunity') page = <DiineOpportunity key={route.id} id={route.id} />;
+  else if (route.page === 'research') page = RESEARCH_ON ? <DiineResearch view={route.view} /> : <Off />;
+  else if (route.page === 'rec') page = RESEARCH_ON ? <DiineRecommendation key={route.id} id={route.id} /> : <Off />;
   else page = <NotFound />;
   return (
     <div className="ds">
       <a className="skip-link" href="#findings" onClick={(e) => { e.preventDefault(); const m = document.getElementById('main'); if (m) { m.setAttribute('tabindex', '-1'); m.focus(); } }}>Skip to main content</a>
-      <Header nav={route.nav} status={status} live={live} />
+      <Header nav={route.nav} status={status} live={live} research={research} />
       <main id="main" className="ds-main">{page}</main>
       <Footer />
       <Toaster />

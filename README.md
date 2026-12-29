@@ -57,7 +57,7 @@ own resolution text.
   separate venue with its own approved-member API and is not connected.
 - `POLYMARKET_ENABLED=false` turns it off. API: `/api/polymarket/…` with the same routes as Kalshi.
 
-## DIINE (findings and arbitrage)
+## DIINE (research engine, findings and arbitrage)
 
 DIINE is a companion website at `/diine` (or its own domain via `DIINE_HOSTS`), served by the same server.
 Model 0.2 looks for unusual positioning *before* repricings on Kalshi and Polymarket, judged against each
@@ -81,7 +81,27 @@ Model 0.3 adds:
 - live updates: server-sent events, and Polymarket's public order-book WebSocket
 - a SQLite store using Node's built-in `node:sqlite`, so there is nothing to install
 
-- Code: `server/diine/` and `src/diine/`.
+Research engine 1.0 (`server/research/`) makes DIINE selective: a few recommendations that survive every
+test, or "No recommendation".
+
+- **Independent engines** estimate specific markets:
+  - Kalshi strike-ladder curves and ladder no-arbitrage
+  - a crypto price model on Coinbase data
+  - venue calibration
+  - verified cross-venue prices
+  - official FOMC and BLS facts read from the primary source
+- **Only validated engines move the probability.** An engine counts once it beats the market price out of
+  sample, in time order, by the weight it earned.
+- **Every candidate is tested before publication.** Eleven qualification gates, automatic rejections and an
+  adversarial review apply to each one.
+- **News intelligence:** tiers, deduplication, freshness and how far linked markets have already moved.
+- **A ledger** grades every published recommendation against the market and suspends what underperforms.
+- **A latency study** measures how fast markets absorb scheduled releases.
+- **Pages:** Top, Developing, News, Smart money, Arbitrage, Watchlist, Performance, Research and Methodology.
+- **New sources** are all free and keyless: the Federal Reserve feed, the BLS calendar and data API, and
+  Coinbase candles. SEC EDGAR is opt-in, via `DIINE_SEC_CONTACT`.
+
+- Code: `server/diine/`, `server/research/` and `src/diine/`.
   - `server/diine/` holds the detection model, statistics, calibration, news timing, live books, briefs,
     opportunity maths, validation, backtest, store, the engine and the optional AI summary.
   - The previous model (0.1) still runs alongside for comparison.
@@ -89,7 +109,7 @@ Model 0.3 adds:
 - Detection history and backtest results are saved next to `REVIEWS_FILE` (on the Railway volume in production).
 - `DIINE_ENABLED=false` switches it off; `ANTHROPIC_API_KEY` turns on optional AI summaries.
 - Full description, scores, classes, validation, backtest, sources and limits: `docs/diine.md`.
-- `npm test` runs the model tests and an end-to-end test against `test/fixtures/mock-venues.mjs`.
+- `npm test` runs the model tests and end-to-end tests against `test/fixtures/mock-venues.mjs` (with `MOCK_RESEARCH=1` for the research scenarios).
 
 ## Memory
 

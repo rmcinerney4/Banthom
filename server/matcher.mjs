@@ -77,9 +77,23 @@ function parse(text) {
     words.add(w);
   }
   // A range is its own kind of question: it never pairs with an "above" or "below" market.
-  return { words: [...words], nums, years, dates, dir: range ? 'range' : dir };
+  return { words: [...words], nums, years, dates, dir: range ? 'range' : dir, stage: stageOf(words) };
 }
 export { parse };
+
+// The stage of a contest a question asks about. "Will X run for president?" is not "Will X win the
+// presidency?", "MVP finalist" is not "MVP winner", and the nomination is not the election (production
+// audit, Dec 28: these pairs showed 75¢ "gaps" that were different questions).
+const STAGES = [
+  ['run', ['run', 'running', 'candidacy', 'candidate', 'declare', 'declares']],
+  ['stage', ['finalist', 'finalists', 'qualify', 'qualifie', 'playoff', 'advance', 'advances', 'semifinal', 'quarterfinal', 'podium', 'shortlist', 'nominations']],
+  ['nomination', ['nomination', 'primary', 'primaries']],
+  ['win', ['win', 'champion', 'championship', 'title']],
+];
+function stageOf(words) {
+  for (const [k, list] of STAGES) if (list.some((w) => words.has(w))) return k;
+  return null;
+}
 
 // Stable id for a pair (same markets → same id across rebuilds), so Compare links keep working.
 function fnv(str, seed) {
@@ -195,6 +209,8 @@ export function createMatcher({ kalshi, polymarket, usd24, minUsd = 100, maxPerV
           if (!numsAgree(kc.nums, pc.nums) || !yearsAgree(kc.years, pc.years)) continue;
           // Same kind of question on both sides: above with above, below with below, range with range, or neither.
           if (kc.dir !== pc.dir) continue;
+          // Same stage of the contest when both name one (candidacy, shortlist, nomination, winning).
+          if (kc.stage && pc.stage && kc.stage !== pc.stage) continue;
           if (kc.m.closes && pc.m.closes && Math.abs(kc.m.closes - pc.m.closes) > 7 * DAY) continue;
           // Named outcomes (e.g. two teams): Polymarket's "Yes" name must be the Kalshi outcome, and its "No" name must not be.
           if (wrong.size && wrong.has(pairId(kc.id, pc.id))) continue;

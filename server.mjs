@@ -10,6 +10,8 @@ import { createMatcher } from './server/matcher.mjs';
 import * as reviews from './server/reviews.mjs';
 import * as diine from './server/diine/engine.mjs';
 import { explainWithLLM, llmConfigured } from './server/diine/explain.mjs';
+import { createResearch } from './server/research/index.mjs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -29,7 +31,10 @@ const matcher = VENUES.kalshi.enabled && VENUES.polymarket.enabled
 reviews.load();
 hub.init(VENUES, matcher);
 diine.init(hub, VENUES, matcher);
-config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured() };
+// The research engine (DIINE 1.0): independent engines, qualification, adversarial review and the ledger.
+const research = createResearch({ venues: VENUES, hub, diine, file: path.join(path.dirname(diine.CONFIG.file), 'diine-research.json'), enabled: diine.CONFIG.enabled && process.env.DIINE_RESEARCH !== 'false' });
+diine.onAnalysis(research.onAnalysis);
+config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured(), research: research.CONFIG.enabled };
 
 // ---- Pages: each built site wrapped in a full document, with the runtime config injected.
 // DIINE is its own site: at /diine on Banthom's address, and at / on any host listed in DIINE_HOSTS
@@ -211,6 +216,19 @@ async function diineRoute(req, res, p, url) {
   if (p === '/api/diine/calibration') return json(req, res, 200, diine.calibrationReport() || { venues: {} });
   if (p === '/api/diine/health') return json(req, res, 200, diine.health());
   if (p === '/api/diine/stream') return diine.subscribe(req, res);
+  if (p.startsWith('/api/diine/research')) {
+    if (!research.CONFIG.enabled) return json(req, res, 503, { error: 'The research engine is switched off (DIINE_RESEARCH=false).' });
+    if (p === '/api/diine/research') return json(req, res, 200, research.overview());
+    if (p === '/api/diine/research/news') return json(req, res, 200, research.news());
+    if (p === '/api/diine/research/arbitrage') return json(req, res, 200, research.arbitrage());
+    if (p === '/api/diine/research/performance') return json(req, res, 200, research.performance());
+    if (p === '/api/diine/research/latency') return json(req, res, 200, research.latency());
+    if (p === '/api/diine/research/methodology') return json(req, res, 200, research.methodology());
+    if (p === '/api/diine/research/health') return json(req, res, 200, research.health());
+    const r = p.match(/^\/api\/diine\/research\/rec\/(r[a-z0-9]{6,20})$/);
+    if (r) { const v = research.rec(r[1]); return v ? json(req, res, 200, v) : json(req, res, 404, { error: 'No recommendation with this id.' }); }
+    return json(req, res, 404, { error: 'Not found.' });
+  }
   let m = p.match(/^\/api\/diine\/opportunities\/([a-f0-9]{14})$/);
   if (m) { const o = diine.opportunity(m[1]); return o ? json(req, res, 200, o) : json(req, res, 404, { error: 'This opportunity is no longer current. Opportunities are re-checked every scan.' }); }
   m = p.match(/^\/api\/diine\/(markets|explain)\/(kalshi|polymarket)\/([^/]+)$/);
@@ -313,6 +331,7 @@ server.listen(PORT, () => {
   for (const v of Object.values(VENUES)) if (v.enabled) v.mod.start();
   if (matcher) matcher.start();
   diine.start().catch((err) => console.warn(`[diine] failed to start: ${err.message}`));
+  research.start().catch((err) => console.warn(`[research] failed to start: ${err.message}`));
 });
 
 for (const sig of ['SIGTERM', 'SIGINT']) {

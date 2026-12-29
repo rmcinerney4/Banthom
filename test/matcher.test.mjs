@@ -14,7 +14,13 @@ const cases = [
   ['no', ['Champions League Winner', ['Real Madrid', 'Arsenal']], ['LaLiga: Team to qualify for the 2027-28 UEFA Champions League', ['Real Madrid', 'Barcelona']]],
   ['no', ['Which AI company will have the best coding model at the end of 2026?', ['Google', 'Anthropic']], ['Which company has best AI model end of 2026?', ['Google', 'OpenAI']]],
   ['no', ['Cameroon vs Namibia', ['BTTS: Both Teams To Score']], ['Cameroon vs. Namibia', ['Cameroon', 'Draw', 'Namibia']]],
+  // Production false positives (Dec 28): different stages of a contest, must NOT pair
+  ['no', ['Who will run for president in 2028?', ['Thomas Massie', 'Andrew Yang']], ['Presidential Election Winner 2028', ['Thomas Massie', 'JD Vance']]],
+  ['no', ['NBA MVP Finalists 2026-27', ['Nikola Jokic', 'Luka Doncic']], ['NBA MVP Winner 2026-27', ['Nikola Jokic', 'Luka Doncic']]],
+  ['no', ['Who will run for president in 2028?', ['Andrew Yang', 'Thomas Massie']], ['Democratic Presidential Nominee 2028', ['Andrew Yang', 'Gavin Newsom']]],
   // Known good pairs: MUST pair
+  ['yes', ['Who will run for president in 2028?', ['Thomas Massie', 'Andrew Yang']], ['Will Thomas Massie run for president in 2028?', ['Will Thomas Massie run for president in 2028?']], { yes: 'Thomas Massie', no: null }],
+  ['yes', ['NBA MVP 2026-27', ['Nikola Jokic', 'Luka Doncic']], ['NBA MVP Winner 2026-27', ['Nikola Jokic', 'Luka Doncic']]],
   ['yes', ['Fed decision in December 2026?', ['Cut 25bps', 'Hold']], ['Will the Fed hold rates in December?', ['Will the Fed hold rates in December?']]],
   ['yes', ['Lowest temperature in Miami on Nov 10, 2026?', ['72° to 73°', '74° to 75°']], ['Lowest temperature in Miami on November 10?', ['72-73°F', '74-75°F']]],
   ['yes', ['Fed decision in December 2026?', ['Cut 25bps', 'Hold']], ['Fed decision in December?', ['25 bps decrease', 'No change']]],
@@ -29,7 +35,8 @@ for (const [want, [kt, kl], [pt, pl], named] of cases) {
   const km = kl.map((label, i) => ({ ticker: `K${i}`, event: 'KE', label, mid: 50, bid: 49, ask: 51, closes: close, vol24: 9000 - i }));
   const pm = pl.map((label, i) => ({ ticker: `${900 + i}`, event: 'PE', label, mid: 50, bid: 49.5, ask: 50.5, closes: close, vol24: 90000 - i, ...(named ? { yes: named.yes, no: named.no } : {}) }));
   const bg = Array.from({ length: 8 }, (_, i) => ({ ticker: `BG${i}`, event: `BGE${i}`, label: `zzq${i}`, mid: 50, bid: 49, ask: 51, closes: close + 400 * 86400e3, vol24: 500 }));
-  const BGT = 'fed rate hold decision win champion december november trump temperature highest lowest company best model team league';
+  // Common words in production titles, so they don't count as rare here either.
+  const BGT = 'fed rate hold decision win champion december november trump temperature highest lowest company best model team league run president presidential election winner nominee mvp finalist';
   const snap = (ms, title, ev) => ({ markets: new Map([...ms, ...bg.map((b) => ({ ...b, closes: b.closes + (ev === 'KE' ? 0 : 60 * 86400e3) }))].map((m) => [m.ticker, m])), events: new Map([[ev, { ticker: ev, title }], ...bg.map((b) => [b.event, { ticker: b.event, title: BGT }])]),
     byEvent: new Map([[ev, ms.map((m) => m.ticker)], ...bg.map((b) => [b.event, [b.ticker]])]), lastPassAt: 1 });
   const m = createMatcher({ kalshi: { snapshot: () => snap(km, kt, 'KE') }, polymarket: { snapshot: () => snap(pm, pt, 'PE') }, usd24: (v, x) => x.vol24 });

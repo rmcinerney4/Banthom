@@ -14,6 +14,7 @@
 // Usage: node test/fixtures/mock-venues.mjs [kalshiPort=4999] [polymarketPort=4998]
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { researchData } from './research-data.mjs';
 
 const KPORT = Number(process.argv[2]) || 4999;
 const PPORT = Number(process.argv[3]) || 4998;
@@ -54,6 +55,9 @@ const kEvents = [
     kMarket('KXNBA-26DEC10LALBOS-LAL', 'KXNBA-26DEC10LALBOS', 'Lakers', 54, 56, 53, 55, 9000, 15000, NOW + 2 * D),
   ] },
 ];
+// Research-engine scenarios (test/fixtures/research-data.mjs), only when MOCK_RESEARCH=1 so the other tests' counts hold.
+const R = process.env.MOCK_RESEARCH === '1' ? researchData(NOW) : null;
+if (R) { kSeries.push(...R.series); kEvents.push(...R.events); }
 const kMarkets = new Map(kEvents.flatMap((e) => e.markets.map((m) => [m.ticker, m])));
 const kEventOf = (t) => kEvents.find((e) => e.event_ticker === t);
 
@@ -106,6 +110,7 @@ kSettledTrades.sort((a, b) => Date.parse(b.created_time) - Date.parse(a.created_
 const kBooks = {
   'KXBTCMAXY-26DEC31-T100000': { yes_dollars: [['0.3700', '200.00'], ['0.3800', '500.00']], no_dollars: [['0.5800', '400.00'], ['0.6000', '300.00']] },
 };
+if (R) Object.assign(kBooks, R.books);
 const kBook = (m) => kBooks[m.ticker] || {
   yes_dollars: [[d4(Number(m.yes_bid_dollars) * 100 - 2), '800.00'], [m.yes_bid_dollars, '300.00']],
   no_dollars: [[d4(100 - Number(m.yes_ask_dollars) * 100 - 2), '800.00'], [d4(100 - Number(m.yes_ask_dollars) * 100), '300.00']],
@@ -133,6 +138,13 @@ function kalshi(url, res) {
     return send({ trades: list.slice(start, start + lim), cursor: start + lim < list.length ? String(start + lim) : '' });
   }
   if (p === '/markets') {
+    if (R && q.get('event_ticker')) { const e = kEventOf(q.get('event_ticker')); return send({ markets: e ? e.markets : [], cursor: '' }); }
+    if (R && q.get('series_ticker')) {
+      const lo = q.get('min_close_ts') ? Number(q.get('min_close_ts')) * 1000 : -Infinity;
+      const hi = q.get('max_close_ts') ? Number(q.get('max_close_ts')) * 1000 : Infinity;
+      const pool = q.get('status') === 'settled' ? R.settled : [...kMarkets.values(), ...R.settled];
+      return send({ markets: pool.filter((x) => x.event_ticker.startsWith(`${q.get('series_ticker')}-`) && Date.parse(x.close_time) >= lo && Date.parse(x.close_time) <= hi), cursor: '' });
+    }
     if (q.get('status') === 'settled') return send({ markets: [kSettled], cursor: '' });
     return send({ markets: [...kMarkets.values()], cursor: '' });
   }
@@ -144,6 +156,8 @@ function kalshi(url, res) {
   if (m) {
     const from = Number(q.get('start_ts')) * 1000;
     const to = Number(q.get('end_ts')) * 1000;
+    if (R && q.get('period_interval') === '1') return send({ candlesticks: R.minuteCandles(m[2], from, to) });
+    if (R && R.settledCandles.has(m[2])) return send({ candlesticks: R.settledCandles.get(m[2]).filter((c) => c.end_period_ts * 1000 >= from && c.end_period_ts * 1000 <= to) });
     return send({ candlesticks: kCandles(m[2]).filter((c) => c.end_period_ts * 1000 >= from && c.end_period_ts * 1000 <= to) });
   }
   return send({ error: 'not found' }, 404);
@@ -178,6 +192,7 @@ const pMarkets = [
 ];
 const DECIDED_AT = NOW - 12 * H; // 1001 jumps 40¢ → 98.5¢ here
 pMarkets.find((m) => m.id === '901').outcomes = JSON.stringify(['Lakers', 'Celtics']);
+if (R) for (const x of R.pExtra) { const ev = pEvent(`9${x.id}`, x.title, x.tags); pMarkets.push(pMarket(Number(x.id), ev, x.q, null, x.bid, x.ask, 0, 50000, 80000, NOW + 10 * D)); }
 const pById = new Map(pMarkets.map((m) => [m.id, m]));
 const midOf = (m) => (m.bestBid + m.bestAsk) * 50;
 
@@ -316,6 +331,15 @@ function polymarket(url, res) {
     return send({ data: [], pagination: { has_more: false } });
   }
   if (p === '/gdelt') return send(gdelt(q));
+  if (R) {
+    // Official sources and Coinbase, served from the same port for the research tests.
+    const text = (body, type) => { res.writeHead(200, { 'content-type': type }); res.end(body); };
+    if (p === '/feeds/press_all.xml') return text(R.rss, 'application/rss+xml');
+    if (p.startsWith('/newsevents/pressreleases/monetary')) return text(R.statement, 'text/html');
+    if (p === '/schedule/news_release/bls.ics') return text(R.ics, 'text/calendar');
+    m = p.match(/^\/products\/([A-Z-]+)\/candles$/);
+    if (m) return send(R.coinbase(m[1], Number(q.get('granularity')), q.get('start'), q.get('end')));
+  }
   return send({ error: 'not found' }, 404);
 }
 
@@ -351,7 +375,12 @@ function messages(req, res) {
   });
 }
 
-const pServer = http.createServer((req, res) => (req.method === 'POST' && req.url === '/v1/messages' ? messages(req, res) : polymarket(new URL(req.url, 'http://x'), res)));
+function blsApi(req, res) {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => { let ids = []; try { ids = JSON.parse(body).seriesid || []; } catch { /* empty */ } res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(R.blsResponse(ids))); });
+}
+const pServer = http.createServer((req, res) => (req.method === 'POST' && req.url === '/v1/messages' ? messages(req, res) : R && req.method === 'POST' && req.url.startsWith('/publicAPI/') ? blsApi(req, res) : polymarket(new URL(req.url, 'http://x'), res)));
 pServer.listen(PPORT, () => console.log(`mock Polymarket on :${PPORT}`));
 
 // A minimal stand-in for Polymarket's market WebSocket: after a subscription it sends a book snapshot for

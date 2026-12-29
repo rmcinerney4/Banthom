@@ -41,6 +41,7 @@ export const CONFIG = {
   backtest: { enabled: env.DIINE_BACKTEST !== 'false', hours: int(env.DIINE_BACKTEST_HOURS, 24, 1, 24 * 14), perVenue: int(env.DIINE_BACKTEST_MARKETS, 30, 1, 200), firstDelayMs: int(env.DIINE_BACKTEST_FIRST_MINUTES, 20, 0, 24 * 60) * 60e3 },
   firstScanDelayMs: int(env.DIINE_FIRST_SCAN_SECONDS, 240, 0, 3600) * 1000,
   newsPerCycle: NEWS.enabled ? int(env.DIINE_NEWS_PER_CYCLE, 12, 0, 100) : 0,
+  maxScanned: int(env.DIINE_MAX_SCANNED, 3500, 500, 50000),
   storeFile: env.DIINE_STORE_FILE || path.join(path.dirname(env.DIINE_FILE || path.join(dataDir, 'diine.json')), 'diine.sqlite'),
   calibration: { enabled: env.DIINE_CALIBRATION !== 'false', hours: int(env.DIINE_CALIBRATION_HOURS, 24, 1, 24 * 14), perVenue: int(env.DIINE_CALIBRATION_MARKETS, 120, 10, 1000), firstDelayMs: int(env.DIINE_CALIBRATION_FIRST_MINUTES, 8, 0, 24 * 60) * 60e3 },
   value: { minUsd24: int(env.DIINE_VALUE_MIN_USD24, 5000, 0, 1e9), perCycle: int(env.DIINE_VALUE_PER_CYCLE, 15, 0, 200) },
@@ -766,6 +767,9 @@ function broadcast(type, data) {
 }
 
 // ---------------------------------------------------------------- Cycle
+// Other parts of DIINE (the research engine) can read every analysis as it is made, to reuse its news.
+const analysisListeners = new Set();
+export const onAnalysis = (fn) => { analysisListeners.add(fn); return () => analysisListeners.delete(fn); };
 async function scanVenue(venue) {
   const list = candidates(venue, CONFIG.perCycle[venue]);
   for (const c of list) {
@@ -774,6 +778,7 @@ async function scanVenue(venue) {
       state.budget.wallets += an.walletsUsed;
       state.budget.pairHistories += an.pairUsed;
       state.budget.news += an.newsUsed;
+      for (const l of analysisListeners) { try { l(an); } catch (err) { state.lastErrors.push({ at: Date.now(), where: 'research hook', message: err.message }); } }
       const prev = state.scanned.get(an.id);
       const comp = compactOf(an);
       comp.reason = c.reason;
@@ -802,6 +807,14 @@ async function cycle() {
     state.controls = state.controls.filter((d) => d.t >= cutoff).slice(-3000);
     state.legacy = state.legacy.filter((d) => d.t >= cutoff).slice(-5000);
     for (const [id, a] of state.scanned) if (t0 - a.scannedAt > 2 * DAY) state.scanned.delete(id);
+    // Bound memory: results older than 12 hours keep their card without its price chart, and at most
+    // CONFIG.maxScanned results are kept (oldest scans dropped first). Production memory grew from 480 to
+    // 600 MB over a day while results accumulated toward the two-day window.
+    for (const a of state.scanned.values()) if (a.card && a.card.spark && t0 - a.scannedAt > 12 * HOUR) a.card.spark = null;
+    if (state.scanned.size > CONFIG.maxScanned) {
+      const old = [...state.scanned.values()].sort((a, b) => a.scannedAt - b.scannedAt).slice(0, state.scanned.size - CONFIG.maxScanned);
+      for (const a of old) if (a.cls !== 'suspicious') state.scanned.delete(a.id);
+    }
     const findings = [...state.scanned.values()].filter((a) => a.cls === 'suspicious').map((a) => a.id);
     for (const id of findings) prioritize(id);
     await opportunityPass(findings);
@@ -1078,6 +1091,12 @@ function lifetimeTable() {
   return Object.fromEntries(Object.entries(out).map(([k, xs]) => { xs.sort((a, b) => a - b); return [k, { n: xs.length, median: xs.length >= 5 ? xs[xs.length >> 1] : null }]; }));
 }
 export const calibrationReport = () => (calibration ? calibration.report() : null);
+// For the research engine: the calibration fair value of a row, how well a venue's prices have been
+// calibrated in one category, and one scanned market's latest result.
+export const fairOfRow = (venue, row) => fairOf(venue, row);
+export const calibrationGate = (venue) => { const r = calibration && calibration.report().venues[venue]; return r ? { ...r.gate, oos: r.oos ? { markets: r.oos.markets, events: r.oos.events, logLoss: r.oos.logLoss, brier: r.oos.brier } : null } : null; };
+export const efficiency = (venue, category) => (calibration && calibration.efficiency ? calibration.efficiency(venue, category) : null);
+export const scannedOf = (id) => state.scanned.get(id) || null;
 export const runCalibration = () => (calibration ? calibration.run() : null);
 
 // Operational health: every source DIINE reads, the live streams, the store and the jobs.

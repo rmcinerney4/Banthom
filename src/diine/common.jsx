@@ -32,10 +32,25 @@ export const DAPI = {
   market: (venue, id, refresh) => `/api/diine/markets/${venue}/${encodeURIComponent(id)}${refresh ? '?refresh=1' : ''}`,
   explain: (venue, id) => `/api/diine/explain/${venue}/${encodeURIComponent(id)}`,
   wallet: (a) => `/api/diine/wallets/${a}`,
+  research: '/api/diine/research',
+  researchNews: '/api/diine/research/news',
+  researchArbitrage: '/api/diine/research/arbitrage',
+  researchPerformance: '/api/diine/research/performance',
+  researchLatency: '/api/diine/research/latency',
+  researchMethodology: '/api/diine/research/methodology',
+  researchHealth: '/api/diine/research/health',
+  rec: (id) => `/api/diine/research/rec/${encodeURIComponent(id)}`,
 };
+export const RESEARCH_ON = !!(CFG && CFG.diine && CFG.diine.research);
 
 export const diineHref = {
-  home: '#findings',
+  home: '#top',
+  top: '#top',
+  developing: '#developing',
+  news: '#news',
+  watchlist: '#watchlist',
+  performance: '#performance',
+  rec: (id) => `#r-${id}`,
   findings: '#findings',
   arbitrage: '#arbitrage',
   opportunities: '#arbitrage',

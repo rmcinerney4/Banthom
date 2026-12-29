@@ -34,6 +34,11 @@ ranking evidence, never a probability. Nothing in DIINE is trading advice, and D
 - **A SQLite store** (Node's built-in `node:sqlite`).
 - **Health reporting**, and the empirical track record of each confidence grade.
 
+**Research engine 1.0 (December 29, 2026)** turns DIINE from a scanner into a selective research desk.
+Quality over quantity: a handful of opportunities a week that survive every test, and "No recommendation"
+when nothing does. It runs beside the anomaly scanner (which now feeds it as one family of evidence, "smart
+money") and is described in full under [Research engine](#research-engine-10).
+
 ## Where it lives
 
 DIINE is its own website, served by the Banthom server and sharing its live venue data:
@@ -45,10 +50,16 @@ DIINE is its own website, served by the Banthom server and sharing its live venu
 
 | Route (hash) | What it shows |
 | --- | --- |
-| `#findings` (default; `#anomalies` still works) | Suspicious activity (ranked cards), moves explained by public information, unusual-but-set-aside positioning, and what was screened out before analysis |
+| `#top` (default) | Top opportunities: recommendations that passed every gate and the adversarial review, or "No recommendation" with the reasons |
+| `#developing` | Candidates with an edge after costs that still miss a gate (usually validation or independent confirmation) |
+| `#news` | News intelligence: stories deduplicated and tiered, official facts, scheduled releases, linked markets and their reaction |
+| `#watchlist` | Recommendations and markets the visitor follows (this browser only) |
+| `#performance` | The ledger of every published recommendation, graded against the market price |
+| `#r-<id>` | One recommendation's full research: estimates by engine, scores, adversarial review, gates, sensitivity, invalidation, resolution rules, sources, ledger record |
+| `#findings` (shown as "Smart money"; `#anomalies`, `#smart-money` still work) | Suspicious activity (ranked cards), moves explained by public information, unusual-but-set-aside positioning, and what was screened out before analysis |
 | `#arbitrage` (`#opportunities` still works) | Arbitrage and mispricing, each with a plain-English summary |
-| `#markets` | Every market analyzed in the last two days, with both models' results |
-| `#model` | How findings are made and scored, validation since launch, the backtest, data-source health |
+| `#markets` (shown as "Research") | Every market analyzed in the last two days, with both models' results |
+| `#model` (shown as "Methodology") | How recommendations are made, engine validation, the latency study; how findings are made and scored, validation since launch, the backtest, data-source health |
 | `#m-<venue>-<id>` | Market analysis: what DIINE found, scores with parts, chart with the examined window and repricings, evidence, ordinary explanations, positions, wallets, book, timeline, related markets, pricing check, sources |
 | `#w-<address>` | Wallet page (Polymarket addresses only) |
 | `#o-<id>` | Opportunity detail: summary, legs, fills, fees, net, capital, lockup against Treasury bills, maximum loss, risks |
@@ -70,12 +81,220 @@ server/diine/brief.mjs                     opportunity briefs: what, why, money,
 server/diine/store.mjs                     SQLite store (node:sqlite), with JSON fallback
 server/diine/engine.mjs                    scan scheduler, state, persistence, tracking, live re-evaluation, event stream, read APIs
 server/diine/explain.mjs                   optional AI summary through Anthropic's Messages API
+server/research/sources.mjs                Federal Reserve feed, BLS calendar and data, SEC EDGAR 8-K (opt-in), Coinbase candles
+server/research/newsintel.mjs              stories: tiers, deduplication, freshness, links to markets, reaction
+server/research/facts.mjs                  FOMC and BLS facts, and the markets whose wording they decide
+server/research/ladder.mjs, crypto.mjs     strike-ladder curve and no-arbitrage; crypto price model
+server/research/validation.mjs             chronological validation and shrinkage weights for engines
+server/research/score.mjs, qualify.mjs     separate scores; qualification gates and automatic rejections
+server/research/adversary.mjs              adversarial review and sensitivity
+server/research/ledger.mjs                 recommendation ledger, performance, suspensions
+server/research/latency.mjs                release-latency study
+server/research/index.mjs                  the research cycle, background jobs, persistence and read APIs
 src/diine/*.jsx, src/styles/55-diine.css   the pages
 ```
 
 The models only see normalized trades: `{ id, t, dir (+1 bought Yes, −1 bought No), price (cents paid
 for the side bought), priceYes, size, usd, wallet, tx }`. A Polymarket sell of Yes is treated as a buy of
 No at 100 − price, which has the same payoff.
+
+## Research engine 1.0
+
+`server/research/`, wired into `server.mjs`, with its pages in `src/diine/DiineResearch.jsx`.
+
+### Audit that led to it (production, December 28–29, 2026)
+
+In 17 hours of model 0.3 in production (about 106 cycles), DIINE produced 10 suspicious findings, mostly
+large sports positions. It also listed 18–19 "unconfirmed" cross-venue opportunities. The widest pair gaps
+were not opportunities: they were different questions paired by the matcher, for example "Who will run for
+president in 2028?" against "Presidential Election Winner 2028" (77¢ against 2¢), and "MVP finalist"
+against "MVP winner".
+
+The findings record was too small to judge: 10 findings, 4 resolved.
+
+The calibration had 157 resolved markets and had not yet passed its gates. Nothing in DIINE estimated a
+probability independently of the market's own price. Only the calibration (a function of the price) and
+the other venue's price (often a different question) did.
+
+Two production problems are also fixed here:
+
+- Memory grew from 480 to 600 MB a day.
+- Production ran Node 20, so the SQLite store and the live WebSocket books were off.
+
+### Pipeline (every five minutes)
+
+1. **News intelligence** (`newsintel.mjs`, `sources.mjs`, `facts.mjs`).
+   - **Sources.** The Federal Reserve press feed and the BLS release calendar. The BLS data API is read once
+     after each CPI or jobs release. SEC EDGAR 8-K filings are read only when `DIINE_SEC_CONTACT` is set,
+     because the SEC requires automated users to declare a contact. The GDELT articles the scanner already
+     fetched are reused.
+   - **Normalizing.** Every story keeps its source, its original publication time and when DIINE first saw it.
+   - **Tiers.** Tier 1 is official primary sources, tier 2 is established wires and national outlets, tier 3
+     is everything else.
+   - **Deduplication.** Headlines more than 55% alike (word pairs) within 48 hours are one story, timed by
+     its earliest report.
+   - **New or recycled.** A story is new if its earliest report is under 6 hours old when DIINE first sees
+     it, and recycled if over 24 hours old.
+   - **Official facts.** FOMC decisions are read from the statement's own sentence. CPI m/m and y/y, core
+     CPI m/m, the unemployment rate and payrolls are computed from BLS series, rounded as published.
+   - **Matching facts to markets.** A fact implies an outcome only for markets whose wording names the same
+     measure, the same period and a readable threshold.
+   - **Reaction.** For each linked market, DIINE reports the price before and after the first report. When
+     a fact implies the outcome, it also reports how much of the distance to it the price has covered:
+     priced, partly priced or not yet.
+   - No sentiment scoring and no language model.
+2. **Independent engines**, each giving a probability for specific markets. Families group engines that
+   share information.
+
+   | Engine | Family | Method | Validation |
+   | --- | --- | --- | --- |
+   | Strike-ladder curve (`ladder.mjs`) | cross-market | Each strike of a Kalshi threshold ladder estimated from up to two neighbours on each side (weighted line through their probits; exact for a normal underlying) | Replay of settled ladders 1, 4 and 12 hours before close, plus forward test |
+   | Crypto price model (`crypto.mjs`) | fundamental | Student-t (ν = 5) in log price, hourly EWMA volatility (λ = 0.97), Coinbase spot; Kalshi crypto threshold markets | Replay of settled Kalshi crypto ladders with Coinbase prices known at the time, plus forward test |
+   | Venue calibration (DIINE 0.3) | statistical | Bayesian logistic recalibration of the price by time to close | Its own time-ordered test (unchanged) |
+   | Other venue on a verified pair | cross-market | The other venue's price, verified pairs only, polarity checked | Forward test only |
+   | Official facts (`facts.mjs`) | information | As above | Structural: correct if the wording match is (shown) and the venue resolves as its rules say |
+   | Unusual positioning (findings) | smart money | Model 0.3 findings | Finding outcomes against the price when flagged; needs 40 resolved with the edge interval above zero |
+   | Ladder no-arbitrage | cross-market | Yes on a lower strike + No on a higher one for under $1 after fees | Structural; confirmed on live books |
+
+3. **Validation** (`validation.mjs`).
+   - **Shrinkage.** An engine's estimate q moves DIINE's probability only through a fitted shrinkage:
+     `logit p = logit(market) + w·(logit q − logit market)`.
+   - **Fitting w.** w is fitted chronologically. Markets are ordered by close time, and each block is
+     predicted with a w fitted on markets that closed at least a day earlier.
+   - **Scoring.** The blend's Brier score and log loss are compared with the market price's on the same
+     samples. The intervals come from resampling whole events.
+   - **Status.** "Validated" needs 40+ out-of-sample events, 120+ samples, a log-loss improvement whose
+     interval is clear of zero, and a lower Brier score. With enough data and no improvement, the status is
+     "no skill". Otherwise it is "experimental", and w = 0: the estimate is shown but never used.
+   - **Forward test.** Live estimates are logged before resolution (at most one per market per 6 hours) and
+     graded afterwards. An engine whose forward record is worse than the market, with the interval clear of
+     zero, is suspended.
+4. **Scoring** (`score.mjs`). Six answers, never folded together:
+   - **Probability**, with an interval. Within a family only the strongest validated engine counts. Across
+     families the weights add up to at most 1, so correlated signals can't stack.
+   - **Expected value** per dollar, at the price a $500 order pays on the live book, after the taker fee.
+   - **Model confidence**: validated, structural or experimental.
+   - **Evidence quality**, A–D: independent families agreeing, how many of them validated, and evidence
+     against.
+   - **Execution quality**, A–F: spread, depth within 2¢, slippage.
+   - **Ranking**: the lower bound of EV × an execution factor. A likely outcome is not a good investment
+     unless it is cheap, so EV ranks, not probability.
+5. **Qualification** (`qualify.mjs`). Thresholds are starting hypotheses, set by environment variable, and
+   never lowered to fill the page. All of these gates must pass:
+   - edge of 5+ points after costs, and expected return of 8%+ per dollar after costs;
+   - 2+ independent families agreeing;
+   - $500+ within 2¢ of the best price, and a spread of 6¢ or less;
+   - an order book under 180 seconds old;
+   - resolution ambiguity not high;
+   - open, with at least 1 hour to close, and priced 3–97¢;
+   - no data errors;
+   - a validated, unsuspended model;
+   - execution confirmed on the live book.
+
+   Any one of these rejects a candidate automatically:
+   - settled or resolving;
+   - a very wide spread, or no depth;
+   - ambiguous rules;
+   - unreliable data;
+   - no edge after costs;
+   - already priced in (90%+ of a fact's implied move done);
+   - stale news;
+   - trades with an ordinary explanation.
+6. **Adversarial review** (`adversary.mjs`). Each challenge is a fixed test with a pass, concern or fail
+   verdict:
+   - Has the market already reacted?
+   - Is the news new?
+   - Are the signals independent?
+   - Does anything point the other way?
+   - Could the trades be hedging?
+   - Could the wording decide it differently?
+   - Does the conclusion survive each input moving against it (sensitivity)?
+   - What does the other venue say?
+   - Why might the market be right? (the venue's historical calibration in the category)
+   - What information is missing?
+   - Is there time to act?
+
+   The review also produces the strongest counterargument and the invalidation conditions. Where it can, it
+   computes a break-even level, for example the spot price at which the crypto model agrees with the
+   market. A failed challenge keeps a candidate out of Top.
+7. **Tiers**.
+   - **Top**: every gate passes, nothing rejects it, and the review passes.
+   - **Developing**: the best available estimate (validated, or experimental if that's all there is) clears
+     the edge and EV thresholds, and it fails only gates that more evidence or more validation could
+     satisfy.
+   - **Rejected**: everything else, kept with its reasons for the page.
+   - Conviction is HIGH when two validated families agree, the EV lower bound is 8%+, and evidence and
+     execution are A or B. Otherwise it is MEDIUM.
+8. **Ledger** (`ledger.mjs`).
+   - Every Top and Developing recommendation is recorded at first publication, with everything DIINE knew
+     then: price, executable price, probability, experimental estimate, EV, confidence, evidence, sources,
+     engines and model version.
+   - A recommendation still live within 24 hours is re-evaluated, not duplicated. A promotion to Top is noted.
+   - Follow-up prices are recorded at +1, +6, +24 and +72 hours. The outcome is recorded at resolution, with
+     the return on a $100 stake.
+   - Nothing is deleted or rewritten, losers included.
+   - **Performance** reports Brier score and log loss against the market price at publication, win rate,
+     net simulated return, maximum drawdown, closing-line value and calibration, by tier, engine, category
+     and conviction.
+   - An engine, or engine-in-category, with 30+ resolved recommendations is suspended when it is worse than
+     the market with the interval clear of zero, or when its return interval is wholly below zero.
+9. **Background jobs**, inside a small request budget:
+   - the replay of settled ladders (3 events a cycle);
+   - grading of forward estimates and ledger outcomes (12 resolution look-ups a cycle);
+   - the **release-latency study** (`latency.mjs`).
+
+   The latency study takes BLS CPI and jobs releases (exact times from the BLS calendar) and FOMC statements
+   (the Fed feed). For each, it reads Kalshi KXFED rate markets that were trading at 10–90¢ beforehand, in
+   1-minute candles from 30 minutes before to 4 hours after. It reports the share of the 4-hour move done
+   at +1, +2, +5, +15, +30, +60 and +120 minutes, the half-life, and whether the move still to come after
+   1, 5 and 15 minutes beat the spread plus fees.
+
+   A verdict needs 8 material reactions (2¢+) per release type. It measures the market, not DIINE. It does
+   not yet say whether DIINE could trade the window.
+
+### Data sources added
+
+| Source | Use | Cost and terms |
+| --- | --- | --- |
+| Federal Reserve press feed (`/feeds/press_all.xml`) and statement pages | FOMC facts, official stories, release times | Free, public |
+| BLS release calendar (`bls.ics`) | Scheduled release times (Eastern Time) | Free, public |
+| BLS Public Data API v1 | CPI, core CPI, unemployment, payrolls after a release | Free, no key; small daily allowance (DIINE asks only after a release, one request for all series, cached six hours). v2 with a free key allows more |
+| SEC EDGAR current 8-K feed | Company filings as official stories | Free; requires a declared contact in the User-Agent (`DIINE_SEC_CONTACT`); 10 requests a second at most. Off until set |
+| Coinbase Exchange public candles | Spot and volatility for the crypto model | Free, public market data. Kalshi settles on the CF Benchmarks index, not Coinbase; the basis is in the interval |
+| Kalshi `/markets?event_ticker`, `?series_ticker`, candlesticks (1-minute and hourly, live and `/historical`) | Ladders with strikes and rules, the replay, the latency study | Already used; same public API |
+
+Considered and not used:
+
+- **Reuters/AP**: paid.
+- **NewsAPI**: the free tier is for development only.
+- **Google News RSS**: its terms don't allow this use.
+- **Kalshi's CF Benchmarks pass-through and Kalshi's WebSocket**: both need Kalshi API credentials.
+- **FRED**: no series it adds is needed yet.
+- **New npm packages** (charting, NLP): the server stays dependency-free, and package installs are blocked
+  in the build sandbox.
+
+### Fixes in the same release
+
+- **Matcher.** Pairs must ask about the same stage of a contest when both name one: candidacy, shortlist,
+  nomination or winning. Regression cases from the production pairs are in `test/matcher.test.mjs`; the
+  old matcher fails two of them.
+- **Memory.**
+  - Scan results older than 12 hours drop their chart points.
+  - At most `DIINE_MAX_SCANNED` results are kept (default 3,500). Suspicious ones are always kept.
+- **Node.** `package.json` pins `"node": "22.x"` (and `.node-version` says 22). This turns on the SQLite
+  store and the live Polymarket books in production after the next deploy.
+
+### What is and isn't validated (at release)
+
+- **Nothing has a live track record yet.**
+- **The ladder and crypto engines start experimental.** They become validated only when the replay of
+  settled Kalshi ladders, which fills in over the first days, shows they beat the market price out of
+  sample. Until then, Top Opportunities will usually say "No recommendation". Developing lists their
+  candidates, with DIINE's probability left at the market price.
+- **Official facts are structural**, but they reach only Developing until a second family agrees, for
+  example the other venue repricing.
+- **The integration tests use synthetic data.** They use synthetic replay rows (`test/fixtures/research-seed.mjs`)
+  to exercise the Top path. No figure on the live site comes from them.
 
 ## Why model 0.1 was replaced
 
@@ -445,6 +664,13 @@ behind Kalshi trades.
 | `GET /api/diine/calibration` | calibration report per venue: samples, out-of-sample scores, reliability bins, simulated bets, gates and reasons |
 | `GET /api/diine/health` | sources with error rates, news, live books, store, jobs, memory |
 | `GET /api/diine/stream` | server-sent events: `hello`, `cycle`, `opportunity` |
+| `GET /api/diine/research` | Top and Developing recommendations (summaries), "No recommendation" with reasons, last cycle's rejections, gate thresholds |
+| `GET /api/diine/research/rec/:id` | one recommendation: full view (estimates, scores, gates, challenges, sensitivity, resolution, sources) and its ledger record |
+| `GET /api/diine/research/news` | stories, official facts, release calendar, source status |
+| `GET /api/diine/research/arbitrage` | confirmed strike-ladder arbitrage |
+| `GET /api/diine/research/performance` | ledger, performance by tier/engine/category/conviction, engine validation, suspensions |
+| `GET /api/diine/research/latency` | release-latency study: episodes, aggregates, verdict |
+| `GET /api/diine/research/methodology`, `/health` | engines with validation reports, gates, sources; replay and forward-test progress, recent errors |
 
 ## Configuration
 
