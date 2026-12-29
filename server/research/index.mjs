@@ -94,8 +94,8 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
     if (!CONFIG.file) return;
     const data = {
       savedAt: Date.now(), version: RESEARCH_VERSION, ledger: st.ledger.toJSON(), news: st.news.toJSON(), facts: st.facts.slice(-200), blsDone: [...st.blsDone].slice(-200),
-      shadow: st.shadow.slice(-30000),
-      replay: { ladder: st.replay.ladder.slice(-25000), crypto: st.replay.crypto.slice(-25000), events: [...st.replay.events].slice(-6000), series: st.replay.series },
+      shadow: st.shadow.slice(-20000),
+      replay: { ladder: st.replay.ladder.slice(-15000), crypto: st.replay.crypto.slice(-15000), events: [...st.replay.events].slice(-6000), series: st.replay.series },
       latency: { episodes: st.latency.episodes.slice(-3000), processed: [...st.latency.processed].slice(-3000) },
       resolved: [...st.resolved.entries()].slice(-8000),
     };
@@ -259,10 +259,14 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
   }
   function logShadow(name, row, q, now, p = null) {
     if (!row || row.mid == null || q == null || !row.closes) return;
-    const last = st.shadow.findLast ? st.shadow.findLast((r) => r.engine === name && r.market === row.id) : [...st.shadow].reverse().find((r) => r.engine === name && r.market === row.id);
-    if (last && now - last.t < 6 * H) return;
+    const key = `${name}|${row.id}`;
+    if (!st.shadowLast) { st.shadowLast = new Map(); for (const r of st.shadow) st.shadowLast.set(`${r.engine}|${r.market}`, r.t); }
+    const last = st.shadowLast.get(key);
+    if (last && now - last < 6 * H) return;
+    st.shadowLast.set(key, now);
+    if (st.shadowLast.size > 40000) st.shadowLast.delete(st.shadowLast.keys().next().value);
     st.shadow.push({ engine: name, market: row.id, venue: row.venue, ticker: row.ticker, event: `${row.venue}:${row.event}`, category: row.category, closes: row.closes, t: now, pm: row.mid / 100, q, p, bid: row.bid, ask: row.ask });
-    if (st.shadow.length > 32000) st.shadow.splice(0, st.shadow.length - 30000);
+    if (st.shadow.length > 21000) st.shadow.splice(0, st.shadow.length - 20000);
   }
 
   async function ladderPass(now, est, arbs) {
@@ -594,8 +598,8 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
         }
       }
     }
-    if (st.replay.ladder.length > 26000) st.replay.ladder.splice(0, st.replay.ladder.length - 25000);
-    if (st.replay.crypto.length > 26000) st.replay.crypto.splice(0, st.replay.crypto.length - 25000);
+    if (st.replay.ladder.length > 16000) st.replay.ladder.splice(0, st.replay.ladder.length - 15000);
+    if (st.replay.crypto.length > 16000) st.replay.crypto.splice(0, st.replay.crypto.length - 15000);
   }
 
   function validate(now) {
