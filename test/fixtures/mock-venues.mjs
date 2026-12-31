@@ -15,6 +15,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { researchData } from './research-data.mjs';
+import { sportsData } from './sports-data.mjs';
 
 const KPORT = Number(process.argv[2]) || 4999;
 const PPORT = Number(process.argv[3]) || 4998;
@@ -58,6 +59,9 @@ const kEvents = [
 // Research-engine scenarios (test/fixtures/research-data.mjs), only when MOCK_RESEARCH=1 so the other tests' counts hold.
 const R = process.env.MOCK_RESEARCH === '1' ? researchData(NOW) : null;
 if (R) { kSeries.push(...R.series); kEvents.push(...R.events); }
+// Sports-engine scenarios (test/fixtures/sports-data.mjs), only when MOCK_SPORTS=1.
+const SP = process.env.MOCK_SPORTS === '1' ? sportsData(NOW) : null;
+if (SP) { kSeries.push(...SP.series); kEvents.push(...SP.events); }
 const kMarkets = new Map(kEvents.flatMap((e) => e.markets.map((m) => [m.ticker, m])));
 const kEventOf = (t) => kEvents.find((e) => e.event_ticker === t);
 // MOCK_RESOLVE_S=n (research scenarios only): n seconds after start, the live Bitcoin ladder settles. Each
@@ -134,6 +138,10 @@ function kalshi(url, res) {
   let m = p.match(/^\/series\/([^/]+)$/);
   if (m) { const s = kSeries.find((x) => x.ticker === m[1]); return s ? send({ series: s }) : send({ error: 'not found' }, 404); }
   if (p === '/events') {
+    if (SP && q.get('series_ticker') && q.get('status') === 'settled') {
+      const lo = q.get('min_close_ts') ? Number(q.get('min_close_ts')) * 1000 : -Infinity;
+      return send({ events: SP.settled.filter((e) => e.series_ticker === q.get('series_ticker') && e.markets.some((x) => Date.parse(x.close_time) >= lo)), cursor: '' });
+    }
     if (q.get('tickers')) return send({ events: q.get('tickers').split(',').map(kEventOf).filter(Boolean), cursor: '' });
     return send({ events: kEvents.map(({ markets, ...e }) => e), cursor: '' });
   }
@@ -148,7 +156,7 @@ function kalshi(url, res) {
     return send({ trades: list.slice(start, start + lim), cursor: start + lim < list.length ? String(start + lim) : '' });
   }
   if (p === '/markets') {
-    if (R && q.get('event_ticker')) { const e = kEventOf(q.get('event_ticker')); return send({ markets: e ? e.markets : [], cursor: '' }); }
+    if ((R || SP) && q.get('event_ticker')) { const e = kEventOf(q.get('event_ticker')); return send({ markets: e ? e.markets : [], cursor: '' }); }
     if (R && q.get('series_ticker')) {
       const lo = q.get('min_close_ts') ? Number(q.get('min_close_ts')) * 1000 : -Infinity;
       const hi = q.get('max_close_ts') ? Number(q.get('max_close_ts')) * 1000 : Infinity;
@@ -341,6 +349,11 @@ function polymarket(url, res) {
     return send({ data: [], pagination: { has_more: false } });
   }
   if (p === '/gdelt') return send(gdelt(q));
+  if (SP) {
+    // The Odds API, for the sports tests.
+    m = p.match(/^\/v4\/sports\/([a-z_]+)\/odds$/);
+    if (m) { if (!q.get('apiKey')) return send({ message: 'missing key' }, 401); res.writeHead(200, { 'content-type': 'application/json', 'x-requests-remaining': '497' }); return res.end(JSON.stringify(SP.odds[m[1]] || [])); }
+  }
   if (R) {
     // Official sources and Coinbase, served from the same port for the research tests.
     const text = (body, type) => { res.writeHead(200, { 'content-type': type }); res.end(body); };

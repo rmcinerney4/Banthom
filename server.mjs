@@ -12,6 +12,7 @@ import * as diine from './server/diine/engine.mjs';
 import { explainWithLLM, llmConfigured } from './server/diine/explain.mjs';
 import { createResearch } from './server/research/index.mjs';
 import { createLearning } from './server/learning/index.mjs';
+import { createSports } from './server/sports/index.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -32,13 +33,16 @@ const matcher = VENUES.kalshi.enabled && VENUES.polymarket.enabled
 reviews.load();
 hub.init(VENUES, matcher);
 diine.init(hub, VENUES, matcher);
+// The sports engine: the only part of DIINE that reasons about sports markets (contract interpretation,
+// consistency checks, sport models in shadow, the sanity checker and regression cases).
+const sports = createSports({ kalshi: VENUES.kalshi.mod, hub, enabled: !!VENUES.kalshi.enabled && diine.CONFIG.enabled && process.env.DIINE_SPORTS !== 'false' });
 // The research engine (DIINE 1.0): independent engines, qualification, adversarial review and the ledger.
-const research = createResearch({ venues: VENUES, hub, diine, file: path.join(path.dirname(diine.CONFIG.file), 'diine-research.json'), enabled: diine.CONFIG.enabled && process.env.DIINE_RESEARCH !== 'false' });
+const research = createResearch({ venues: VENUES, hub, diine, sports, file: path.join(path.dirname(diine.CONFIG.file), 'diine-research.json'), enabled: diine.CONFIG.enabled && process.env.DIINE_RESEARCH !== 'false' });
 diine.onAnalysis(research.onAnalysis);
 // DIINE Lab 2.0: the learning system (decision record, paper portfolios, postmortems, feedback, models).
-const lab = createLearning({ research, hub, venues: VENUES, file: process.env.DIINE_LAB_FILE || path.join(path.dirname(diine.CONFIG.file), 'diine-lab.sqlite'), enabled: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false' });
+const lab = createLearning({ research, hub, venues: VENUES, sports, file: process.env.DIINE_LAB_FILE || path.join(path.dirname(diine.CONFIG.file), 'diine-lab.sqlite'), enabled: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false' });
 research.setHooks(lab.hooks);
-config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured(), research: research.CONFIG.enabled, lab: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false' };
+config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured(), research: research.CONFIG.enabled, lab: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false', sports: sports.CONFIG.enabled };
 
 // ---- Pages: each built site wrapped in a full document, with the runtime config injected.
 // DIINE is its own site: at /diine on Banthom's address, and at / on any host listed in DIINE_HOSTS
@@ -251,6 +255,7 @@ async function diineRoute(req, res, p, url) {
     if (r) { const v = research.rec(r[1]); return v ? json(req, res, 200, v) : json(req, res, 404, { error: 'No recommendation with this id.' }); }
     return json(req, res, 404, { error: 'Not found.' });
   }
+  if (p.startsWith('/api/diine/sports')) return sportsRoute(req, res, p, url);
   let m = p.match(/^\/api\/diine\/opportunities\/([a-f0-9]{14})$/);
   if (m) { const o = diine.opportunity(m[1]); return o ? json(req, res, 200, o) : json(req, res, 404, { error: 'This opportunity is no longer current. Opportunities are re-checked every scan.' }); }
   m = p.match(/^\/api\/diine\/(markets|explain)\/(kalshi|polymarket)\/([^/]+)$/);
@@ -274,6 +279,29 @@ async function diineRoute(req, res, p, url) {
     if (limited(req, 'diine-wallet', 20)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
     try { return json(req, res, 200, { ...(await polymarket.walletPage(m[1])), ...diine.walletInfoFor(m[1]) }); } catch (err) { return venueError(req, res, VENUES.polymarket, err, `wallet ${m[1]}`); }
   }
+  return json(req, res, 404, { error: 'Not found.' });
+}
+
+// ---- DIINE sports engine (read-only). Owner reports go through DIINE Lab feedback (Contextual error); the
+// owner's own words are shown only with the password.
+function sportsRoute(req, res, p, url) {
+  if (!sports.CONFIG.enabled) return json(req, res, 503, { error: 'The sports engine is switched off.' });
+  const owner = isOwner(req);
+  if (p === '/api/diine/sports') {
+    const o = sports.overview();
+    return json(req, res, 200, { ...o, reports: o.reports.map((r) => (owner ? r : { ...r, data: { ...r.data, text: r.data && r.data.text ? '(owner’s words: shown with the password)' : null } })), owner });
+  }
+  if (p === '/api/diine/sports/status') return json(req, res, 200, sports.status());
+  if (p === '/api/diine/sports/regressions') {
+    const x = sports.regressionExport();
+    return json(req, res, 200, owner ? x : { ...x, cases: x.cases.map((c) => (c.data && c.data.text ? { ...c, data: { ...c.data, text: '(owner’s words: shown with the password)' } } : c)) });
+  }
+  const dec = (x) => { try { return decodeURIComponent(x); } catch { return ''; } };
+  let m = p.match(/^\/api\/diine\/sports\/game\/([^/]+)$/);
+  if (m && /^[A-Z0-9]{2,12}:[A-Z0-9]{6,40}$/.test(dec(m[1]))) { const g = sports.game(dec(m[1])); return g ? json(req, res, 200, g) : json(req, res, 404, { error: 'DIINE is not analyzing this game now.' }); }
+  m = p.match(/^\/api\/diine\/sports\/market\/([^/]+)$/);
+  if (m && /^kalshi:[A-Z0-9._-]{3,80}$/.test(dec(m[1]))) { const g = sports.market(dec(m[1])); return g ? json(req, res, 200, g) : json(req, res, 404, { error: 'DIINE is not analyzing this market now.' }); }
+  void url;
   return json(req, res, 404, { error: 'Not found.' });
 }
 

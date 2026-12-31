@@ -114,6 +114,13 @@ export const QUICK = [
   ['strong', 'Strong recommendation'], ['weak', 'Weak recommendation'], ['agree', 'I agree with the thesis'], ['disagree', 'I disagree with the thesis'],
   ['priced', 'Already priced in'], ['outdated', 'Outdated information'], ['missing', 'Missing important information'], ['misread-news', 'Misinterpreted news'],
   ['bad-probability', 'Incorrect probability estimate'], ['risk', 'Excessive risk'], ['evidence', 'Insufficient evidence'], ['misread-market', 'Incorrect market interpretation'], ['exceptional', 'Exceptional opportunity'],
+  ['contextual', 'Contextual error (sports)'],
+];
+// What kind of sports mistake a Contextual error report is about (the same list as the sports engine's).
+export const CONTEXT_CATEGORIES = [
+  ['event', 'Misunderstood sporting event'], ['spread', 'Incorrect spread interpretation'], ['math', 'Mathematical inconsistency'], ['live', 'Ignored live game conditions'],
+  ['availability', 'Incorrect player availability'], ['outdated', 'Outdated information'], ['matching', 'Incorrect market matching'], ['unsupported', 'Unsupported probability estimate'],
+  ['settlement', 'Misunderstood settlement rules'], ['other', 'Other contextual error'],
 ];
 const AGREE = { true: ['circle-check', 'is-ok', 'The record agrees'], false: ['circle-x', 'is-no', 'The record disagrees'], null: ['circle-help', 'is-warn', 'DIINE can’t tell'] };
 export const paras = (t) => String(t || '').split(/\n{2,}/).map((x) => x.trim()).filter(Boolean);
@@ -131,9 +138,10 @@ export function FeedbackResult({ interpretation: i }) {
   );
 }
 
-export function FeedbackPanel({ targetType, targetId, title, onDone, compact = false, heading = true }) {
+export function FeedbackPanel({ targetType, targetId, title, onDone, compact = false, heading = true, sports = false, initialTags = [] }) {
   const { signedIn } = useOwner();
-  const [tags, setTags] = useState([]);
+  const [tags, setTags] = useState(initialTags);
+  const [category, setCategory] = useState('');
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
@@ -143,10 +151,11 @@ export function FeedbackPanel({ targetType, targetId, title, onDone, compact = f
   const submit = async (e) => {
     e.preventDefault();
     if (!tags.length && !text.trim()) { setErr('Choose at least one option or write a comment.'); return; }
+    if (tags.includes('contextual') && !category) { setErr('Choose what kind of contextual error it was.'); return; }
     setBusy(true); setErr(null);
     try {
-      const r = await labFetch(`${LAPI.feedback}`, { method: 'POST', body: { targetType, targetId, tags, text } });
-      setResult(r.interpretation); setTags([]); setText('');
+      const r = await labFetch(`${LAPI.feedback}`, { method: 'POST', body: { targetType, targetId, tags, text, category: tags.includes('contextual') ? category : null } });
+      setResult(r.interpretation); setTags([]); setText(''); setCategory('');
       if (onDone) onDone(r);
     } catch (ex) { setErr(ex.message); }
     setBusy(false);
@@ -158,12 +167,20 @@ export function FeedbackPanel({ targetType, targetId, title, onDone, compact = f
         <form onSubmit={submit} className="fb-form">
           <fieldset className="fb-chips">
             <legend className="sr-only">Quick assessment</legend>
-            {QUICK.map(([k, label]) => (
+            {QUICK.filter(([k]) => k !== 'contextual' || sports).map(([k, label]) => (
               <label key={k} className={cx('fb-chip', tags.includes(k) && 'is-on')}>
                 <input type="checkbox" checked={tags.includes(k)} onChange={() => toggle(k)} />{label}
               </label>
             ))}
           </fieldset>
+          {tags.includes('contextual') && (
+            <Field id={`${id}-c`} label="What DIINE got wrong" hint="Becomes a permanent regression test: the same inputs must never pass DIINE’s sports checks again.">
+              <select id={`${id}-c`} className="select input-sm" value={category} onChange={(e) => setCategory(e.target.value)}>
+                <option value="">Choose…</option>
+                {CONTEXT_CATEGORIES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+              </select>
+            </Field>
+          )}
           <Field id={`${id}-t`} label="In your own words" optional error={err} hint="DIINE interprets it, checks it against what it recorded at the time and against similar decisions, and turns what it can into a hypothesis to test. It does not take it as true.">
             <textarea id={`${id}-t`} className="textarea" rows={compact ? 2 : 3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. You’re overweighting this announcement; it was signalled on the last earnings call." />
           </Field>

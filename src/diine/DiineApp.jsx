@@ -31,6 +31,8 @@ export function parseDiine(raw) {
     if (l) return { page: 'lab', view: 'report', id: l[1], nav: 'lab' };
     l = h.match(/^d-(d[a-z0-9]{8,24})$/);
     if (l) return { page: 'decision', id: l[1], nav: 'lab' };
+    l = h.match(/^sports-([A-Za-z0-9%:]{8,80})$/);
+    if (l) { let key = l[1]; try { key = decodeURIComponent(key); } catch { /* keep */ } return { page: 'lab', view: 'sportsgame', id: key, nav: 'lab' }; }
     if (h === 'portfolio') return { page: 'portfolio', nav: 'portfolio' };
     l = h.match(/^portfolio-([a-z0-9.-]{3,60})$/);
     if (l) return { page: 'portfolio', model: l[1], nav: 'portfolio' };

@@ -31,6 +31,7 @@ import { createLedger, performance, suspensions } from './ledger.mjs';
 import { evaluateEngine, evaluateForward, VAL } from './validation.mjs';
 import { episodeOf, aggregate, verdictOf } from './latency.mjs';
 import { round } from './math.mjs';
+import { leagueOf, seriesOf } from '../sports/contracts.mjs';
 import { levelsToBuy, feeFor, basketDepth, pairPolarity } from '../diine/opportunity.mjs';
 
 export const RESEARCH_VERSION = '1.0.0';
@@ -47,10 +48,16 @@ export const ENGINES = {
   'cross-venue': { family: 'cross-market', label: 'Other venue on a verified pair', method: 'The other venue’s price for the same question, on reviewer-verified pairs whose prices don’t look like opposite outcomes.', validation: 'Forward test only: estimates logged live and graded at resolution.' },
   'official-facts': { family: 'information', label: 'Official facts', method: 'FOMC decisions and BLS figures read from the primary source and matched to markets whose wording names the same measure, period and threshold.', validation: 'Structural: no statistical model. Correctness depends on the wording match, which is shown, and on the venue resolving as its rules say.' },
   'smart-money': { family: 'smart-money', label: 'Unusual positioning', method: 'DIINE’s anomaly findings (model 0.3): large, early, concentrated positions not explained by public news.', validation: 'Finding outcomes against the price when flagged (edge per contract), with a 95% interval.' },
-  'ladder-arb': { family: 'cross-market', label: 'Ladder no-arbitrage', method: 'Buying Yes on a lower strike and No on a higher one when that costs less than $1 after fees.', validation: 'Structural: a guaranteed payoff within one event, confirmed on live order books.' },
+  'ladder-arb': { family: 'cross-market', label: 'Ladder no-arbitrage', method: 'Buying Yes on a lower strike and No on a higher one when that costs less than $1 after fees, within one underlying (sports events excluded).', validation: 'Structural: a guaranteed payoff within one event, confirmed on live order books.' },
+  'sports-model': { family: 'statistical', label: 'Sports engine', method: 'Sport-specific models on interpreted contracts (one coherent outcome distribution per game, Elo from settled results, sportsbook consensus), behind deterministic consistency checks and the ten-question sanity checker. The only engine allowed on sports markets.', validation: 'Shadow predictions frozen when made and graded at settlement, per league and market type; validated only when the Brier score beats the market price out of sample (90% interval below zero, at least 200 predictions on 100 games).' },
 };
+// Sports markets: the general-purpose engines (strike ladder, venue calibration, cross-venue pairs) know
+// nothing about teams, spreads or overtime, so they never see them. The sports engine handles them.
+const isSportsEvent = (series, category) => !!(leagueOf(series) || (category && /^sports$/i.test(category)));
+const isSportsRowR = (row) => !!(row && isSportsEvent(row.venue === 'kalshi' ? seriesOf(row.event) : '', row.category));
+const sportsId = (id) => /^kalshi:/.test(id || '') && !!leagueOf(seriesOf(String(id).slice(7)));
 
-export function createResearch({ venues, hub, diine, log = console.log, file = null, enabled = env.DIINE_RESEARCH !== 'false' }) {
+export function createResearch({ venues, hub, diine, sports = null, log = console.log, file = null, enabled = env.DIINE_RESEARCH !== 'false' }) {
   const CONFIG = {
     enabled, file: env.DIINE_RESEARCH_FILE || file,
     intervalS: int(env.DIINE_RESEARCH_SECONDS, 300, 60, 3600), firstDelayMs: int(env.DIINE_RESEARCH_DELAY_S, 240, 0, 3600) * 1000,
@@ -88,6 +95,15 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
       st.replay.ladder = raw.replay?.ladder || []; st.replay.crypto = raw.replay?.crypto || []; st.replay.events = new Set(raw.replay?.events || []); st.replay.series = raw.replay?.series || {};
       st.latency.episodes = raw.latency?.episodes || []; st.latency.processed = new Set(raw.latency?.processed || []);
       for (const [k, v] of raw.resolved || []) st.resolved.set(k, v);
+      // Sports rows in the general engines' validation data came from treating spread events as strike
+      // ladders (two teams' strikes mixed into one curve). They are dropped, and those engines' records are
+      // recomputed without them.
+      const before = { ladder: st.replay.ladder.length, shadow: st.shadow.length };
+      st.replay.ladder = st.replay.ladder.filter((r) => !sportsId(r.event) && !sportsId(r.market));
+      st.shadow = st.shadow.filter((r) => !(sportsId(r.market) || (r.category && /^sports$/i.test(r.category))));
+      const dropped = { ladder: before.ladder - st.replay.ladder.length, shadow: before.shadow - st.shadow.length };
+      if (dropped.ladder || dropped.shadow) log(`[research] dropped sports rows from general-engine validation data: ${dropped.ladder} replay rows, ${dropped.shadow} forward estimates`);
+      st.sportsDropped = dropped;
       log(`[research] loaded ${st.ledger.recs.size} recommendations, ${st.news.stories.size} stories, ${st.facts.length} facts, ${st.shadow.length} forward estimates, ${st.replay.ladder.length}/${st.replay.crypto.length} replay rows, ${st.latency.episodes.length} latency episodes`);
     } catch (err) { if (err.code !== 'ENOENT') log(`[research] could not read ${CONFIG.file}: ${err.message}`); }
   }
@@ -273,7 +289,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
   async function ladderPass(now, est, arbs) {
     const k = kalshi();
     if (!k || !k.ladderCandidates) return;
-    const list = k.ladderCandidates({ minMarkets: 4, limit: 40 }).filter((l) => !l.exclusive || pairOf(l.series));
+    const list = k.ladderCandidates({ minMarkets: 4, limit: 40 }).filter((l) => (!l.exclusive || pairOf(l.series)) && !isSportsEvent(l.series, l.category));
     if (!list.length) return;
     const crypto = list.filter((l) => pairOf(l.series)).slice(0, 3);
     const rest = list.filter((l) => !pairOf(l.series));
@@ -336,6 +352,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
     try { res = hub.matchesList(new URLSearchParams('status=verified&limit=300')); } catch { return; }
     for (const pr of res.pairs || []) {
       if (!pr.k || !pr.p || pr.k.mid == null || pr.p.mid == null) continue;
+      if (isSportsRowR(pr.k) || isSportsRowR(pr.p)) continue;
       const pol = pairPolarity({ k: pr.k, p: pr.p });
       if (pol.suspect) continue;
       for (const [a, b, other] of [[pr.k, pr.p, 'Polymarket'], [pr.p, pr.k, 'Kalshi']]) {
@@ -345,6 +362,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
     }
   }
   function calibrationEstimate(row) {
+    if (isSportsRowR(row)) return null;
     const f = diine.fairOfRow(row.venue, row);
     if (!f || f.outOfDomain || f.q == null) return null;
     const gate = diine.calibrationGate(row.venue);
@@ -472,6 +490,10 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
     const arbs = [];
     await ladderPass(now, est, arbs);
     crossVenuePass(now, est);
+    // Sports: estimates only from the sports engine, and only from models validated for the league and
+    // market type with every check passed (none at launch).
+    let sportsRes = null;
+    if (sports) { try { sportsRes = await sports.pass(now); for (const [id, list] of sportsRes.estimates) for (const x of list) add(est, id, x); } catch (err) { errorsPush('sports', err); } }
     const sm = smartMoneySignals(now);
     const facts = factLinks(now);
     for (const fl of facts) {
@@ -481,12 +503,12 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
     // Calibration's own directional picks (only when its value test passed).
     try {
       const vo = diine.opportunities(new URLSearchParams('class=value'));
-      for (const o of vo.rows || []) for (const m of o.markets || []) { const row = rowOf(m.id); if (row) { const ce = calibrationEstimate(row); if (ce) add(est, row.id, ce); } }
+      for (const o of vo.rows || []) for (const m of o.markets || []) { const row = rowOf(m.id); if (row && !isSportsRowR(row)) { const ce = calibrationEstimate(row); if (ce) add(est, row.id, ce); } }
     } catch { /* optional */ }
     // Every market with an estimate also gets the other engines that can speak to it.
     for (const [id, list] of est) {
       const row = rowOf(id);
-      if (!row) continue;
+      if (!row || isSportsRowR(row)) continue;
       if (!list.some((e) => e.engine === 'calibration')) { const ce = calibrationEstimate(row); if (ce) list.push(ce); }
       if (!list.some((e) => e.engine === 'cross-venue')) {
         const pr = hub.pairForMarket(id);
@@ -522,7 +544,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
         confirmed.push({ ...a, id: `la-${a.legs.map((l) => l.ticker).join('-')}`, confirmedAt: now, sets: depth.sets || 0, netUsd: depth.netUsd ?? null, costUsd: depth.costUsd ?? null, depth });
       } catch (err) { errorsPush(`ladder arb ${a.event}`, err); }
     }
-    return { candidates: out, estimates: est, arbitrage: confirmed, examined: est.size, prescreened: pre.length };
+    return { candidates: out, estimates: est, arbitrage: confirmed, examined: est.size, prescreened: pre.length, sports: sportsRes };
   }
 
   // ---------------------------------------------------------------- 4. Ledger upkeep
@@ -554,7 +576,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
     if (!k || !k.seriesMarkets || !CONFIG.replayEventsPerCycle) return;
     // Series to replay: the crypto ladders and the most traded other ladders open now.
     const live = k.ladderCandidates ? k.ladderCandidates({ minMarkets: 4, limit: 60 }) : [];
-    const series = [...new Set([...live.filter((l) => pairOf(l.series)).map((l) => l.series), ...live.filter((l) => !l.exclusive).map((l) => l.series)])].slice(0, 8);
+    const series = [...new Set([...live.filter((l) => pairOf(l.series)).map((l) => l.series), ...live.filter((l) => !l.exclusive && !isSportsEvent(l.series, l.category)).map((l) => l.series)])].slice(0, 8);
     for (const s of series) {
       const info = st.replay.series[s];
       if (info && now - info.listedAt < 12 * H) continue;
@@ -671,11 +693,16 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
         const base = { s: s0, q: q0, rv: rv0, tier: tier0 };
         let pub = base;
         if (hooks && hooks.championPolicy) { const ev = hooks.championPolicy({ c, ...base, suspended, now }); if (ev) pub = { s: ev.s, q: ev.q, rv: ev.rv, tier: ev.tier, ruleHits: ev.ruleHits }; }
+        // Sports gate: a sports market is published only through the sports engine with every critical
+        // check passed. It overrides any tier.
+        const sg = sports ? sports.gate(c) : null;
+        if (sg && !sg.ok) pub = { ...pub, tier: 'rejected', sportsReasons: sg.reasons };
         const { s, q, rv, tier } = pub;
         const view = viewOf(c, s, q, rv, tier, null, now);
+        if (sg) view.sports = { ok: sg.ok, status: sg.status, reasons: sg.reasons, verification: sg.verification };
         if (pub.ruleHits && pub.ruleHits.length) view.modelRules = pub.ruleHits.map((r) => r.text);
         if (tier === 'rejected') {
-          const why = [...(pub.ruleHits || []).map((r) => `Champion model rule: ${r.text}`), ...q.rejects.map((r) => r.text), ...q.gates.filter((g) => g.status !== 'pass').map((g) => `${g.label}: ${g.text}`), ...rv.challenges.filter((x) => x.verdict === 'fail').map((x) => `${x.question} ${x.finding}`)].slice(0, 6);
+          const why = [...(pub.sportsReasons || []), ...(pub.ruleHits || []).map((r) => `Champion model rule: ${r.text}`), ...q.rejects.map((r) => r.text), ...q.gates.filter((g) => g.status !== 'pass').map((g) => `${g.label}: ${g.text}`), ...rv.challenges.filter((x) => x.verdict === 'fail').map((x) => `${x.question} ${x.finding}`)].slice(0, 6);
           const rv2 = { ...view, why };
           if (hooks && hooks.onEvaluated) { const h = hooks.onEvaluated({ c, base, pub, view: rv2, rec: null, now, suspended }); if (h) rv2.decisionId = h.decisionId; }
           rejected.push(rv2);
@@ -766,14 +793,14 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
       return { view: v || null, ledger: rec, current: v ? v.lastEvaluatedAt === (st.current.at || 0) : false };
     },
     news: () => ({ stories: st.news.list({ maxAgeH: 72 }).slice(0, 120), facts: st.facts.slice(-30).reverse(), calendar: st.calendar || [], sources: S.sourceStatus(), gdelt: 'Articles DIINE’s anomaly scanner fetched from GDELT for the markets it analyzed (keyword match).' }),
-    arbitrage: () => ({ ladders: st.current.arbitrage || [], at: st.current.at }),
+    arbitrage: () => ({ ladders: st.current.arbitrage || [], sports: sports ? (sports.state.arbitrage || []) : [], at: st.current.at }),
     performance: () => ({ ...performance(st.ledger), records: st.ledger.list({ limit: 300 }), engines: engineReport(), suspensions: st.suspensions || [] }),
     latency: () => {
       const agg = aggregate(st.latency.episodes);
       return { aggregate: agg, verdict: verdictOf(agg), episodes: st.latency.episodes.slice(-60).reverse(), known: st.latency.known || null, method: 'Kalshi KXFED markets (rate after the next meetings), 1-minute candles from 30 minutes before to 4 hours after each release; release times from the BLS calendar and the Federal Reserve press feed.' };
     },
     methodology: () => ({ version: RESEARCH_VERSION, engines: engineReport(), gates: GATES, validation: VAL, sources: S.sourceStatus() }),
-    health: () => ({ sources: S.sourceStatus(), errors: st.errors.slice(-15), cycle: st.cycle, lastRunSeconds: st.lastRunMs == null ? null : Math.round(st.lastRunMs / 1000), replay: { ladder: st.replay.ladder.length, crypto: st.replay.crypto.length, queued: st.replay.queue.length, events: st.replay.events.size, series: st.replay.series }, shadow: { n: st.shadow.length, graded: st.shadow.filter((r) => r.y != null).length } }),
+    health: () => ({ sources: S.sourceStatus(), errors: st.errors.slice(-15), sportsDropped: st.sportsDropped || null, cycle: st.cycle, lastRunSeconds: st.lastRunMs == null ? null : Math.round(st.lastRunMs / 1000), replay: { ladder: st.replay.ladder.length, crypto: st.replay.crypto.length, queued: st.replay.queue.length, events: st.replay.events.size, series: st.replay.series }, shadow: { n: st.shadow.length, graded: st.shadow.filter((r) => r.y != null).length } }),
   };
   function engineReport() {
     return Object.entries(ENGINES).map(([k2, e]) => {
@@ -781,6 +808,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
       const es = engineStatus(k2);
       let status = es.status;
       if (k2 === 'calibration') { const g = { kalshi: diine.calibrationGate('kalshi'), polymarket: diine.calibrationGate('polymarket') }; status = g.kalshi && g.kalshi.fairValue ? 'validated' : g.polymarket && g.polymarket.fairValue ? 'validated (Polymarket)' : 'experimental'; return { key: k2, ...e, status, calibration: g }; }
+      if (k2 === 'sports-model') { let o = null; try { o = sports ? sports.overview() : null; } catch { /* not ready */ } const rows = o ? o.status.filter((r) => r.status !== 'under-development') : []; return { key: k2, ...e, status: !sports ? 'off' : rows.some((r) => r.status === 'validated') ? 'validated (some leagues)' : 'experimental', leagues: rows.map((r) => ({ league: r.league, kind: r.kind, status: r.status })) }; }
       if (k2 === 'smart-money') { let val = null; try { val = diine.validation().current.all; } catch { /* ignore */ } status = val && val.edge && val.edge.n >= 40 && val.edge.lo > 0 ? 'validated' : 'experimental'; return { key: k2, ...e, status, record: val ? { resolved: val.resolved, edge: val.edge } : null }; }
       return { key: k2, ...e, status, publishWeight: es.publishWeight, weightRange: es.weightRange, report: v ? { samples: v.samples, markets: v.markets, events: v.events, oos: v.oos ? { ...v.oos, bins: v.oos.bins } : null, returns: v.returns, reasons: v.reasons, value: v.value, valueReasons: v.valueReasons, forward: v.forward, folds: v.folds } : null };
     });

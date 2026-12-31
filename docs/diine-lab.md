@@ -48,7 +48,8 @@ episode of attention. Top, Developing and rejected candidates are all recorded.
   other DIINE files (override with `DIINE_LAB_FILE`).
 - The **journal** is append-only and hash-chained: each entry stores the SHA-256 of its contents and of the
   entry before it. The tables of record (journal, orders, equity points, postmortems, feedback, reports,
-  model verdicts) have database triggers that refuse UPDATE and DELETE (`INSERT OR REPLACE` too).
+  model verdicts, sports cases) have database triggers that refuse UPDATE and DELETE (`INSERT OR REPLACE` too).
+  Sports shadow predictions can't be changed once made, and their outcome can be set only once.
 - The whole chain is re-verified at start-up and in every daily review, without blocking the server; the
   result and the head hash go to the server log every day, so a later rewrite of the file would contradict
   the logs.
@@ -160,7 +161,9 @@ On every recommendation card, recommendation page and decision page, and in the 
 quick options (strong or weak recommendation, agree or disagree, already priced in, outdated, missing
 information, misread news, wrong probability, excessive risk, insufficient evidence, misread market,
 exceptional opportunity) and free text. Feedback needs the owner password (`REVIEW_KEY`); without it, the
-site shows only that feedback exists.
+site shows only that feedback exists. On sports markets there is also **Contextual error (sports)**, with one
+of nine categories; each report becomes a permanent regression case in the sports engine
+(`docs/diine-sports.md`).
 
 What DIINE does with it:
 

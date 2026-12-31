@@ -635,6 +635,20 @@ export async function seriesMarkets(series, { status, fromMs, toMs, maxPages = 5
   }
   return out;
 }
+// Events of one series with their markets (open, closed or settled): event titles and market results
+// together, one request per 200 events. The sports engine uses settled game events for Elo and grading.
+export async function seriesEvents(series, { status, minCloseMs, maxPages = 3 } = {}) {
+  const out = [];
+  let cursor = '';
+  for (let page = 0; page < maxPages; page++) {
+    const data = await getJSON('/events', { series_ticker: series, status, min_close_ts: minCloseMs ? Math.floor(minCloseMs / 1000) : null, with_nested_markets: 'true', limit: 200, cursor }, research);
+    const now = Date.now();
+    for (const e of data.events || []) out.push({ ...compactEvent(e), markets: (e.markets || []).map((m) => detailMarket(m, now)) });
+    cursor = data.cursor || '';
+    if (!cursor) break;
+  }
+  return out;
+}
 // Candles of any market (open or settled) between two times; interval 1, 60 or 1440 minutes.
 export async function candlesBetween(ticker, { event, fromMs, toMs, interval = 60 }) {
   const series = String(event || '').split('-')[0];

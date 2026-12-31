@@ -41,7 +41,7 @@ export const LAB = {
 };
 const ROLE_ORDER = { champion: 0, challenger: 1, experimental: 2, 'former-champion': 3 };
 
-export function createLearning({ research, hub, venues, file, log = console.log, enabled = true }) {
+export function createLearning({ research, hub, venues, sports = null, file, log = console.log, enabled = true }) {
   const L = { ready: false, reason: enabled ? 'starting' : 'switched off (DIINE_LAB=false)', db: null, busy: false, queue: [], entered: 0, beliefs: new Map(), lastSkip: new Map(), checked: new Map(), errors: [], integrity: null, startedAt: null, regimeAt: 0 };
   const err = (where, e) => { L.errors.push({ at: Date.now(), where, message: String((e && e.message) || e).slice(0, 300) }); if (L.errors.length > 50) L.errors.splice(0, L.errors.length - 50); log(`[lab] ${where}: ${(e && e.stack) || e}`); };
   let db; let book; let pf; let invest; let director; let autonomy; let assistant; let q;
@@ -267,13 +267,15 @@ export function createLearning({ research, hub, venues, file, log = console.log,
     if (type === 'postmortem') { const p = q.pmGet.get(id); return p ? q.decGet.get(p.decision) : null; }
     return null;
   }
-  function submitFeedback({ targetType = 'general', targetId = null, tags = [], text = '' }, now = Date.now()) {
+  function submitFeedback({ targetType = 'general', targetId = null, tags = [], text = '', category = null }, now = Date.now()) {
     const okTags = (Array.isArray(tags) ? tags : []).filter((t) => QUICK.some((x) => x.key === t)).slice(0, 8);
     const body = String(text || '').trim().slice(0, 2000);
     if (!okTags.length && !body) return { ok: false, status: 400, error: 'Choose at least one option or write a comment.' };
-    if (!['decision', 'recommendation', 'postmortem', 'general'].includes(targetType)) return { ok: false, status: 400, error: 'Unknown target.' };
+    if (!['decision', 'recommendation', 'postmortem', 'general', 'sports'].includes(targetType)) return { ok: false, status: 400, error: 'Unknown target.' };
+    if (targetType === 'sports' && !/^kalshi:[A-Z0-9._-]{3,80}$/.test(String(targetId || ''))) return { ok: false, status: 400, error: 'A sports report needs the market it is about.' };
+    if (okTags.includes('contextual') && !category) return { ok: false, status: 400, error: 'Choose what kind of contextual error it was.' };
     const d = decisionForTarget(targetType, targetId);
-    if (targetType !== 'general' && !d) return { ok: false, status: 404, error: 'DIINE has no decision record for this item yet (it is created at the next research cycle).' };
+    if (targetType !== 'general' && targetType !== 'sports' && !d) return { ok: false, status: 404, error: 'DIINE has no decision record for this item yet (it is created at the next research cycle).' };
     const opening = d ? openingOf(d.id) : null;
     const features = (opening && opening.features) || (d ? jsonOr(d.features, {}) : null);
     const interp = interpretFeedback({ tags: okTags, text: body, features, decision: d, opening: opening && !opening.imported ? opening : null });
@@ -291,7 +293,13 @@ export function createLearning({ research, hub, venues, file, log = console.log,
       interp.dataRequests.length ? `Data DIINE doesn’t have: ${interp.dataRequests.join('; ')}. Listed under Weaknesses as a missing source.` : null,
       record.n >= 5 ? `For calibration: on ${record.n} resolved decisions you gave a view on, your call matched the outcome ${round(record.accuracy.rate * 100, 0)}% of the time.` : null,
     ].filter(Boolean).join('\n\n');
-    const interpretation = { ...interp, tests, similar: similar ? { n: similar.n, won: similar.won, meanReturn: similar.meanReturn, cases: similar.cases.slice(0, 5) } : null, investigations: opened.map((i) => i.id), response };
+    // A contextual error on a sports market becomes a permanent regression case in the sports engine.
+    let sportsCase = null;
+    if (okTags.includes('contextual') && sports) {
+      try { sportsCase = sports.contextual({ feedbackId: id, category: String(category).slice(0, 40), text: body || null, marketId: targetType === 'sports' ? targetId : d ? d.market : null, decision: d ? d.id : null }, now); } catch (e) { err('sports report', e); }
+    }
+    const response2 = sportsCase ? `${response}\n\n${sportsCase.category}: ${sportsCase.text}` : response;
+    const interpretation = { ...interp, tests, similar: similar ? { n: similar.n, won: similar.won, meanReturn: similar.meanReturn, cases: similar.cases.slice(0, 5) } : null, investigations: opened.map((i) => i.id), response: response2, sports: sportsCase };
     db.tx(() => {
       q.fbIns.run(id, now, targetType, targetId, d ? d.id : null, JSON.stringify(okTags), body || null, interp.stance, JSON.stringify(interp.concerns), JSON.stringify(opened.map((i) => i.id)), JSON.stringify(interpretation));
       db.append('feedback.received', id, { targetType, targetId, decision: d ? d.id : null, tags: okTags, text: body || null, stance: interp.stance, concerns: interp.concerns, investigations: opened.map((i) => i.id) }, now);
@@ -633,6 +641,7 @@ export function createLearning({ research, hub, venues, file, log = console.log,
     const opened = await openLearningDb(file, { log });
     if (!opened.ok) { L.reason = opened.reason; log(`[lab] not started: ${opened.reason}`); return; }
     db = opened; L.db = db;
+    if (sports) sports.attachDb(db);
     const now = Date.now();
     q = {
       modelsActive: db.prepare('SELECT * FROM models WHERE retired_at IS NULL'), modelGet: db.prepare('SELECT * FROM models WHERE id = ?'), modelCount: db.prepare('SELECT COUNT(*) AS n FROM models'),

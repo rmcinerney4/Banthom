@@ -12,6 +12,7 @@ import {
   StatusStrip, useDiineTitle, bMarket, useLive, FairValue, UrgencyBadge, RESEARCH_ON,
 } from './common.jsx';
 import { ResearchMethodology, LadderArbs } from './DiineResearch.jsx';
+import { SportsArbs } from './DiineSports.jsx';
 
 const { useState, useEffect } = React;
 
@@ -360,6 +361,7 @@ function Arbitrage() {
   return (
     <>
       {RESEARCH_ON && <LadderArbs />}
+      {RESEARCH_ON && <SportsArbs />}
       <Panel flush className="live-table-panel" title="Opportunities" level={2}
         sub={`Every figure is after the venues’ published taker fees, at the depth in the order books when checked. Confirmed arbitrage also has to earn more than Treasury bills${data ? ` (${data.riskFreePct}% a year)` : ''} over the time the capital is locked up.`}>
         <div className="live-toolbar">
@@ -387,6 +389,11 @@ function Arbitrage() {
       </Panel>
       {cal && !Object.values(cal.value || {}).some(Boolean) && (
         <p className="muted small d-pad-x"><Icon n="sigma" size={14} /> Directional value opportunities are off: no venue’s calibration has yet passed both out-of-sample tests (better than the raw price, and profitable after costs). {fmtInt(cal.markets || 0)} resolved markets sampled so far. <a href={diineHref.model}>Details</a></p>
+      )}
+      {data && data.sportsExcluded && data.sportsExcluded.length > 0 && (
+        <Banner tone="info" icon="trophy" title={`${data.sportsExcluded.length} sports ${data.sportsExcluded.length === 1 ? 'pair' : 'pairs'} left out.`}>
+          {data.sportsExcluded[0].reason} Sports contracts are compared only by the sports engine (DIINE Lab, Sports): {data.sportsExcluded.slice(0, 3).map((m) => m.markets.map((x) => `${venueName(x.venue)} “${x.multi ? x.label : x.eventTitle}”`).join(' vs ')).join('; ')}{data.sportsExcluded.length > 3 ? '; …' : ''}.
+        </Banner>
       )}
       {data && data.mismatched && data.mismatched.length > 0 && (
         <Banner tone="info" icon="git-compare" title={`${data.mismatched.length} suggested ${data.mismatched.length === 1 ? 'pair looks' : 'pairs look'} mismatched.`}>

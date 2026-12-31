@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 
 export const SCHEMA_VERSION = 1;
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const APPEND_ONLY = ['journal', 'orders', 'postmortems', 'feedback', 'equity', 'reports', 'model_verdicts'];
+const APPEND_ONLY = ['journal', 'orders', 'postmortems', 'feedback', 'equity', 'reports', 'model_verdicts', 'sports_cases'];
 
 const DDL = `
 PRAGMA journal_mode = WAL;
@@ -91,6 +91,19 @@ CREATE TABLE IF NOT EXISTS reports (
   id TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, period_start INTEGER, period_end INTEGER, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS reports_kind ON reports (kind, at);
 CREATE TABLE IF NOT EXISTS cycles (at INTEGER PRIMARY KEY, ms INTEGER, ok INTEGER NOT NULL, info TEXT);
+CREATE TABLE IF NOT EXISTS sports_predictions (
+  id TEXT PRIMARY KEY, model TEXT NOT NULL, league TEXT NOT NULL, kind TEXT NOT NULL, market TEXT NOT NULL, game TEXT NOT NULL,
+  series TEXT, at INTEGER NOT NULL, game_date TEXT, q REAL NOT NULL, pm REAL, bid REAL, ask REAL, y INTEGER, graded_at INTEGER, source TEXT NOT NULL DEFAULT 'forward');
+CREATE INDEX IF NOT EXISTS sports_predictions_open ON sports_predictions (y, game_date);
+CREATE INDEX IF NOT EXISTS sports_predictions_model ON sports_predictions (model, league, kind);
+CREATE TRIGGER IF NOT EXISTS sports_predictions_frozen BEFORE UPDATE ON sports_predictions
+  WHEN OLD.y IS NOT NULL OR NEW.q IS NOT OLD.q OR NEW.pm IS NOT OLD.pm OR NEW.at IS NOT OLD.at OR NEW.market IS NOT OLD.market OR NEW.model IS NOT OLD.model
+  BEGIN SELECT RAISE(ABORT, 'a sports prediction cannot be changed once made, and its outcome only once'); END;
+CREATE TRIGGER IF NOT EXISTS sports_predictions_kept BEFORE DELETE ON sports_predictions BEGIN SELECT RAISE(ABORT, 'sports predictions are kept'); END;
+CREATE TABLE IF NOT EXISTS sports_cases (
+  id TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, category TEXT, league TEXT, market_kind TEXT,
+  game TEXT, market TEXT, title TEXT NOT NULL, data TEXT NOT NULL, feedback TEXT);
+CREATE INDEX IF NOT EXISTS sports_cases_kind ON sports_cases (kind, at);
 `;
 
 export async function openLearningDb(file, { log = console.log } = {}) {

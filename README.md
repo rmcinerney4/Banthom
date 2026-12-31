@@ -117,7 +117,27 @@ DIINE Lab 2.0 (`server/learning/`) is the learning system around the research en
   and an assistant that answers from the record.
 - Full description: `docs/diine-lab.md`. Owner actions use the `REVIEW_KEY` password.
 
-- Code: `server/diine/`, `server/research/`, `server/learning/` and `src/diine/`.
+The sports engine 1.0 (`server/sports/`) is the only part of DIINE that evaluates sports markets, at
+`/diine#lab-sports`. The general engines (strike ladder, venue calibration, cross-venue pairs, outcome
+sets) no longer see them: they had read two teams' "wins by over" strikes as one ladder (the Baltimore
+error).
+
+- **Contract interpretation:** every contract as a set on one outcome variable of one game (margin, total;
+  period and overtime as the rules say).
+- **Deterministic consistency checks** in code, applied in three places:
+  - DIINE's own probabilities, where a violation blocks the estimate;
+  - estimates against the market, where a breach is investigated;
+  - the venue's prices, where a breach is a structural opportunity confirmed on order books.
+- **One coherent distribution per game** for every contract on it.
+- **Shadow models** (coherent consensus, Elo from settled results, sportsbook consensus with
+  `ODDS_API_KEY`) make frozen pregame predictions and replay settled games. A model may publish only once
+  it beats the market for that league and market type.
+- **A ten-question sanity checker** and the Sports Intelligence Verification block.
+- **Live games are suspended.**
+- **Contextual Error reports** and permanent regression tests.
+- Full description: `docs/diine-sports.md`.
+
+- Code: `server/diine/`, `server/research/`, `server/learning/`, `server/sports/` and `src/diine/`.
   - `server/diine/` holds the detection model, statistics, calibration, news timing, live books, briefs,
     opportunity maths, validation, backtest, store, the engine and the optional AI summary.
   - The previous model (0.1) still runs alongside for comparison.
@@ -125,7 +145,7 @@ DIINE Lab 2.0 (`server/learning/`) is the learning system around the research en
 - Detection history and backtest results are saved next to `REVIEWS_FILE` (on the Railway volume in production).
 - `DIINE_ENABLED=false` switches it off; `ANTHROPIC_API_KEY` turns on optional AI summaries.
 - Full description, scores, classes, validation, backtest, sources and limits: `docs/diine.md`.
-- `npm test` runs the model tests and end-to-end tests against `test/fixtures/mock-venues.mjs` (with `MOCK_RESEARCH=1` for the research scenarios, and `MOCK_RESOLVE_S` to settle the live Bitcoin ladder partway through).
+- `npm test` runs the model tests and end-to-end tests against `test/fixtures/mock-venues.mjs` (with `MOCK_RESEARCH=1` for the research scenarios, `MOCK_RESOLVE_S` to settle the live Bitcoin ladder partway through, and `MOCK_SPORTS=1` for the sports games, settled results and a stand-in for The Odds API).
 
 ## Memory
 

@@ -13,13 +13,28 @@
 //    question, so this engine stays experimental until the replay of settled ladders validates it.
 import { phi, probit, clamp, round } from './math.mjs';
 import { feeCents } from '../diine/calibrate.mjs';
+import { leagueOf, seriesOf } from '../sports/contracts.mjs';
 
 const ABOVE = new Set(['greater', 'greater_or_equal']);
 const BELOW = new Set(['less', 'less_or_equal']);
 
 // The event's markets as a survival curve S(k) = P(X above k), strikes ascending. "Below" ladders are
 // mirrored (S = 1 − P(below k)), so one code path serves both; `mirror` says how to map sides back.
+// A ladder needs one underlying. Kalshi names a threshold market's subject in the ticker's last part
+// ("T7000" for a level of the index; "BAL3" and "CIN14" for two different teams' winning margins): when
+// the markets of one event carry different letter prefixes they are different quantities, and sorting
+// them by strike into one curve is meaningless (the error behind the Baltimore estimate). Sports events
+// are refused outright: their contracts are read by the sports engine, which knows what each one means.
+export function underlyingsOf(markets) {
+  const pre = new Set();
+  for (const m of markets) { const sfx = String(m.ticker || '').split('-').pop(); const a = (/^([A-Z]*)/.exec(sfx) || [null, ''])[1]; pre.add(a); }
+  return [...pre];
+}
 export function buildLadder(markets) {
+  const und = underlyingsOf(markets.filter((m) => (ABOVE.has(m.strikeType) && Number.isFinite(m.floorStrike)) || (BELOW.has(m.strikeType) && Number.isFinite(m.capStrike))));
+  if (und.length > 1) return { ok: false, mixed: true, reason: `The event's strikes belong to ${und.length} different underlyings (${und.map((u) => u || '(none)').join(', ')}), so they are not one ladder.` };
+  const ev = markets[0] && markets[0].event;
+  if (ev && leagueOf(seriesOf(ev))) return { ok: false, sports: true, reason: 'Sports contracts are evaluated by the sports engine, not as a strike ladder.' };
   const above = markets.filter((m) => ABOVE.has(m.strikeType) && Number.isFinite(m.floorStrike));
   const below = markets.filter((m) => BELOW.has(m.strikeType) && Number.isFinite(m.capStrike));
   const useAbove = above.length >= below.length;

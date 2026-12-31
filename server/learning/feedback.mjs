@@ -20,6 +20,9 @@ export const QUICK = [
   { key: 'evidence', label: 'Insufficient evidence', stance: -1, concerns: ['evidence'] },
   { key: 'misread-market', label: 'Incorrect market interpretation', stance: -1, concerns: ['resolution'] },
   { key: 'exceptional', label: 'Exceptional opportunity', stance: 1, concerns: [] },
+  // Sports: the report names one of the sports engine's categories (CONTEXT_CATEGORIES) and becomes a
+  // permanent regression case.
+  { key: 'contextual', label: 'Contextual error (sports)', stance: -1, concerns: ['context'], sports: true },
 ];
 const QUICK_BY = new Map(QUICK.map((q) => [q.key, q]));
 export const CONCERNS = {
@@ -39,6 +42,7 @@ export const CONCERNS = {
   'single-source': 'It rests on one source',
   contradiction: 'Evidence against it was ignored',
   'historical-check': 'Check history before treating this as new',
+  context: 'DIINE misunderstood the sporting context',
 };
 const TEXT_RULES = [
   [/\b(already|previously|earlier) (priced|known|expected|indicated|signall?ed|telegraphed|announced|guided|disclosed)\b|\bpriced[- ]in\b|\bbaked in\b|\bno (real )?surprise\b|\bnot (new|news)\b/i, ['priced-in', 'stale-info']],

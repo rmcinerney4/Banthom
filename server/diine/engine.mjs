@@ -18,6 +18,7 @@ import { createBookStream } from './polyws.mjs';
 import { briefFor } from './brief.mjs';
 import { openStore } from './store.mjs';
 import { entropyBits, logit, round } from './stats.mjs';
+import { leagueOf, seriesOf } from '../sports/contracts.mjs';
 
 const env = process.env;
 const int = (v, d, lo, hi) => { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
@@ -73,6 +74,7 @@ const state = {
   opportunities: new Map(),
   pricing: new Map(), // marketId -> latest hedged-pricing check
   mismatched: [], // suggested pairs that look like opposite outcomes
+  sportsExcluded: [], // sports pairs left to the sports engine
   excluded: {}, // venue -> reason -> count, from the last candidate selection
   population: {}, // sorted samples from recent scans, for ranking market quality
   sources: {},
@@ -323,7 +325,13 @@ const venueUrl = (an) => marketUrl(an.venue, an.ticker, an.meta);
 
 // The calibration model's fair value for a market at its current price, when the out-of-sample test
 // passed for its venue; otherwise null (with the reason on the Model page).
+// Sports markets are read only by the sports engine (server/sports): the venue calibration, outcome sets and
+// cross-venue pairs know nothing about teams, spreads, ties or overtime.
+const SPORTS_NOTE = 'Sports market: evaluated only by DIINE’s sports engine, which reads each contract’s team, line, period and overtime rules.';
+const sportsRow = (r) => !!r && ((r.venue === 'kalshi' && !!leagueOf(seriesOf(r.event))) || /^sports$/i.test(r.category || ''));
+const sportsEvent = (venue, e) => !!e && ((venue === 'kalshi' && !!leagueOf(e.series || seriesOf(e.ticker))) || /^sports$/i.test(e.category || '') || /^sports$/i.test((H.categoryOf && H.categoryOf(e)) || ''));
 function fairOf(venue, row, now = Date.now()) {
+  if (sportsRow({ ...row, venue: row && (row.venue || venue) })) return { outOfDomain: true, sports: true, note: SPORTS_NOTE };
   const model = calibration && calibration.model(venue);
   if (!model || !row || row.mid == null || !row.closes) return null;
   const hours = (row.closes - now) / HOUR;
@@ -487,6 +495,10 @@ async function evaluatePairOpp(p) {
   const row = H.pairRowOf(p);
   if (!row) return [];
   const now = Date.now();
+  if (sportsRow(row.k) || sportsRow(row.p)) {
+    state.sportsExcluded.push({ pairId: row.id, markets: marketsOf([row.k, row.p]), reason: 'Polymarket’s sports contracts are not yet read by DIINE’s sports interpretation layer, and tie, overtime and settlement rules differ by venue.' });
+    return [];
+  }
   const polarity = O.pairPolarity(row);
   if (polarity.suspect && row.status !== 'verified') {
     state.mismatched.push({ pairId: row.id, markets: marketsOf([row.k, row.p]), reason: polarity.reason });
@@ -528,7 +540,7 @@ async function evaluateBasketOpp(venue, eventTicker) {
   const s = H.snapshotOf(venue);
   const e = s.events.get(eventTicker);
   const tickers = s.byEvent.get(eventTicker) || [];
-  if (!e || !e.exclusive || tickers.length < 2 || tickers.length > 12) return [];
+  if (!e || !e.exclusive || tickers.length < 2 || tickers.length > 12 || sportsEvent(venue, e)) return [];
   const rows = tickers.map((t) => H.rowById(`${venue}:${t}`)).filter(Boolean);
   if (rows.length !== tickers.length) return [];
   const bookMap = {};
@@ -554,7 +566,7 @@ function basketCandidates(venue, n) {
   for (const [et, tickers] of s.byEvent) {
     if (tickers.length < 2 || tickers.length > 12) continue;
     const e = s.events.get(et);
-    if (!e || !e.exclusive) continue;
+    if (!e || !e.exclusive || sportsEvent(venue, e)) continue;
     let bids = 0;
     let asks = 0;
     let ok = true;
@@ -587,6 +599,7 @@ async function valueOpportunities(venue) {
   const screened = [];
   for (const m of s.markets.values()) {
     if (m.halt || m.mid == null || m.bid == null || m.ask == null || !m.closes) continue;
+    if (sportsEvent(venue, s.events.get(m.event))) continue;
     const usd = H.usd24(venue, m);
     if (usd == null || usd < CONFIG.value.minUsd24) continue;
     // Cheap screen on the point estimate and its interval; the Monte Carlo check runs on the few that pass.
@@ -656,6 +669,7 @@ function withBrief(o, now = Date.now()) {
 async function opportunityPass(findingIds) {
   const next = new Map();
   state.mismatched = [];
+  state.sportsExcluded = [];
   const add = (list) => { for (const o of list || []) if (o && o.id) next.set(o.id, o); };
   if (matcher && V.kalshi.enabled && V.polymarket.enabled) {
     const rows = matcher.pairs().map((p) => ({ p, r: H.pairRowOf(p) })).filter((x) => x.r);
@@ -1081,7 +1095,7 @@ export function opportunities(params) {
   const rank = { arbitrage: 0, unconfirmed: 1, value: 2, mispricing: 3 };
   rows.sort((a, b) => rank[a.class] - rank[b.class] || (b.netUsd ?? -1) - (a.netUsd ?? -1) || (b.value ? b.value.edgeCents : 0) - (a.value ? a.value.edgeCents : 0) || Math.abs(b.priceDiffPp ?? 0) - Math.abs(a.priceDiffPp ?? 0));
   const now = Date.now();
-  return { status: status(), matched: rows.length, rows: rows.slice(0, 300).map((o) => { const { detail, ...rest } = withBrief(o, now); return rest; }), classes: O.CLASSES, mismatched: state.mismatched.slice(0, 50), riskFreePct: round(O.RISK_FREE * 100, 2),
+  return { status: status(), matched: rows.length, rows: rows.slice(0, 300).map((o) => { const { detail, ...rest } = withBrief(o, now); return rest; }), classes: O.CLASSES, mismatched: state.mismatched.slice(0, 50), sportsExcluded: (state.sportsExcluded || []).slice(0, 50), riskFreePct: round(O.RISK_FREE * 100, 2),
     calibration: calibration ? calibration.status() : null, lifetimes: lifetimeTable() };
 }
 export const opportunity = (id) => { const o = state.opportunities.get(id); return o ? withBrief(o) : null; };

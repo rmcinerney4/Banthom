@@ -662,3 +662,33 @@ tr.is-total th, tr.is-total td { border-top: 1px solid var(--border-strong); fon
 .lab-flow-list { display: none; margin: 0; padding-left: 20px; flex-direction: column; gap: 8px; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .lab-flow-list strong { color: var(--text); font-weight: 600; }
 @media (max-width: 700px) { .lab-flow { display: none; } .lab-flow-list { display: flex; } }
+
+/* ---- Sports Intelligence Verification (sports engine) */
+.sx-verify { border: 1px solid var(--grid); border-radius: var(--r-md); padding: 8px 10px; background: var(--surface, var(--canvas)); display: flex; flex-direction: column; gap: 6px; }
+.sx-verify-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.sx-verify-head .icon { color: var(--text-3); }
+.sx-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.sx-rows > li > details > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; font-size: 13px; line-height: 20px; padding: 2px 0; }
+.sx-rows > li > details > summary::-webkit-details-marker { display: none; }
+.sx-rows > li > details > p, .sx-rows > li > details > dl, .sx-rows > li > details > ul, .sx-rows > li > details > .table-scroll { margin: 2px 0 6px 20px; }
+.sx-row-l { flex: 1 1 auto; color: var(--text); }
+.sx-rows li.is-ok .icon { color: var(--success); }
+.sx-rows li.is-no .icon { color: var(--warning); }
+.sx-rows li.is-warn .icon { color: var(--warning); }
+.sx-rows li.is-na .icon { color: var(--text-3); }
+.sx-q { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.sx-q li.is-no { color: var(--text-2); }
+.sx-inv { border-left: 3px solid var(--warning); padding: 4px 10px; background: color-mix(in srgb, var(--warning) 6%, transparent); border-radius: var(--r-sm, 4px); }
+.sx-inv p { margin: 0 0 4px; }
+.sx-cards { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); }
+.sx-matrix td { white-space: nowrap; vertical-align: top; }
+.sx-models { display: block; font-size: 11px; line-height: 15px; margin-top: 2px; }
+.sx-related td { font-size: 12px; }
+tr.is-muted th, tr.is-muted td { color: var(--text-3); }
+.sx-verify-c > summary { cursor: pointer; list-style: none; }
+.sx-verify-c > summary::-webkit-details-marker { display: none; }
+.sx-verify-c > summary::after { content: "▸"; margin-left: auto; color: var(--text-3); transition: transform var(--t-fast) var(--ease); }
+.sx-verify-c[open] > summary::after { transform: rotate(90deg); }
+.sx-verify-c[open] > summary { margin-bottom: 6px; }
+.sx-game-grid { align-items: start; }
+.sx-verify .sx-questions { flex: none; }

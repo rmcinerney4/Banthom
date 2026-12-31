@@ -7,6 +7,7 @@ import { useRealNow } from '../data/live.js';
 import { fmtAge, fmtInt, fmtCentsAuto, fmtDateTimeShort, fmtDateShort, cx, isNum, DASH } from '../lib/format.js';
 import { useDiineTitle, diineHref } from './common.jsx';
 import { PerformanceView } from './DiineResearch.jsx';
+import { SportsLab, SportsGame } from './DiineSports.jsx';
 import { LAPI, labHref, labFetch, useLab, useOwner, OwnerSignIn, FeedbackPanel, FeedbackResult, QUICK, paras, pct, spct, usd, ci, QuadBadge } from './labkit.jsx';
 
 const { useState, useMemo } = React;
@@ -38,7 +39,7 @@ function Table({ caption, head, rows, empty = 'Nothing yet.', className }) {
 
 // ---------------------------------------------------------------- Navigation
 export const LAB_VIEWS = [
-  ['overview', 'Overview', 'layout-dashboard'], ['decisions', 'Decisions', 'database'], ['postmortems', 'Postmortems', 'notebook-pen'], ['feedback', 'Feedback', 'message-square'],
+  ['overview', 'Overview', 'layout-dashboard'], ['sports', 'Sports', 'trophy'], ['decisions', 'Decisions', 'database'], ['postmortems', 'Postmortems', 'notebook-pen'], ['feedback', 'Feedback', 'message-square'],
   ['experiments', 'Experiments', 'workflow'], ['strategies', 'Strategy lab', 'git-compare'], ['versions', 'Model versions', 'layers'], ['performance', 'Model performance', 'chart-line'],
   ['weaknesses', 'Weaknesses', 'triangle-alert'], ['knowledge', 'Knowledge base', 'book-marked'], ['risk', 'Risk', 'shield'], ['reports', 'Reports', 'file-text'],
   ['autonomy', 'Autonomy', 'gauge'], ['history', 'Learning history', 'history'], ['ask', 'Ask DIINE', 'sparkles'],
@@ -53,6 +54,8 @@ function LabNav({ view }) {
 }
 const HEAD = {
   overview: ['DIINE Lab', 'How DIINE records, reviews and improves its own decisions. Every evaluated market is kept, rejected ones included; nothing is edited after the outcome.'],
+  sports: ['Sports intelligence', 'How DIINE reads sports contracts, checks them against each other and against sportsbooks, and what it knows and doesn’t, by league and market type. Nothing is published from a model that hasn’t beaten the market out of sample.'],
+  sportsgame: ['Game', 'Every contract on one game, read as a statement about the score, with each model’s probability.'],
   decisions: ['Decision record', 'Every market DIINE reviewed in depth, with what it knew at the time. Rejected candidates stay on the record so passed-up winners can be counted.'],
   postmortems: ['Postmortems', 'Each resolved decision reviewed against what DIINE knew then. Decision quality and outcome are judged separately.'],
   feedback: ['Feedback center', 'The owner’s feedback, how DIINE interpreted it, where the record agreed or disagreed, and how the owner’s calls have fared.'],
@@ -74,9 +77,11 @@ export function DiineLab({ view = 'overview', id }) {
   const [title, sub] = HEAD[view] || HEAD.overview;
   return (
     <div className="page-stack diine lab">
-      <PageHeader title={title} sub={sub} crumbs={view !== 'overview' ? [{ label: 'DIINE Lab', href: labHref.lab() }] : null} />
-      <LabNav view={view === 'report' ? 'reports' : view} />
+      <PageHeader title={view === 'sportsgame' ? `Game ${String(id || '').replace(':', ' · ')}` : title} sub={sub} crumbs={view === 'sportsgame' ? [{ label: 'DIINE Lab', href: labHref.lab() }, { label: 'Sports', href: labHref.lab('sports') }] : view !== 'overview' ? [{ label: 'DIINE Lab', href: labHref.lab() }] : null} />
+      <LabNav view={view === 'report' ? 'reports' : view === 'sportsgame' ? 'sports' : view} />
       {view === 'overview' && <Overview />}
+      {view === 'sports' && <SportsLab />}
+      {view === 'sportsgame' && <SportsGame id={id} />}
       {view === 'decisions' && <Decisions />}
       {view === 'postmortems' && <Postmortems />}
       {view === 'feedback' && <FeedbackCenter />}
