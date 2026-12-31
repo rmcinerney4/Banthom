@@ -11,16 +11,30 @@ import { DiineMarket } from './DiineMarket.jsx';
 import { DiineWallet } from './DiineWallet.jsx';
 import { DiineOpportunity } from './DiineOpportunity.jsx';
 import { DiineResearch, DiineRecommendation } from './DiineResearch.jsx';
+import { DiineLab, DecisionPage, PortfolioPage, LAB_VIEW_IDS } from './DiineLab.jsx';
+import { LAB_ON } from './labkit.jsx';
 import { DAPI, DIINE_ON, RESEARCH_ON, BANTHOM_URL, diineHref, MonitorBadge, useDiineTitle, DiineMark, useLive, LiveDot } from './common.jsx';
 
 const { useEffect, useLayoutEffect, useRef } = React;
 
 // Old addresses (#anomalies, #opportunities, #smart-money) still work.
-const VIEW_ALIAS = { anomalies: 'findings', opportunities: 'arbitrage', 'smart-money': 'findings', research: 'markets', methodology: 'model' };
+const VIEW_ALIAS = { anomalies: 'findings', opportunities: 'arbitrage', 'smart-money': 'findings', research: 'markets', methodology: 'model', ...(LAB_ON ? { performance: 'lab-performance' } : {}) };
 const RESEARCH_VIEWS = new Set(['top', 'developing', 'news', 'watchlist', 'performance']);
 export function parseDiine(raw) {
   const h = VIEW_ALIAS[raw] || raw || (RESEARCH_ON ? 'top' : 'findings');
   if (RESEARCH_VIEWS.has(h)) return { page: 'research', view: h, nav: h };
+  if (LAB_ON) {
+    if (h === 'lab') return { page: 'lab', view: 'overview', nav: 'lab' };
+    let l = h.match(/^lab-([a-z]+)$/);
+    if (l && LAB_VIEW_IDS.has(l[1])) return { page: 'lab', view: l[1], nav: 'lab' };
+    l = h.match(/^lab-report-(rep[a-z0-9]{8,24})$/);
+    if (l) return { page: 'lab', view: 'report', id: l[1], nav: 'lab' };
+    l = h.match(/^d-(d[a-z0-9]{8,24})$/);
+    if (l) return { page: 'decision', id: l[1], nav: 'lab' };
+    if (h === 'portfolio') return { page: 'portfolio', nav: 'portfolio' };
+    l = h.match(/^portfolio-([a-z0-9.-]{3,60})$/);
+    if (l) return { page: 'portfolio', model: l[1], nav: 'portfolio' };
+  }
   if (h === 'findings' || h === 'arbitrage' || h === 'markets' || h === 'model') return { page: 'home', view: h, nav: h };
   let r = h.match(/^r-(r[a-z0-9]{6,20})$/);
   if (r) return { page: 'rec', id: r[1], nav: 'top' };
@@ -43,10 +57,13 @@ const NAV = [
   { id: 'arbitrage', label: 'Arbitrage', short: 'Arbitrage', icon: 'scale', href: diineHref.arbitrage },
   ...(RESEARCH_ON ? [
     { id: 'watchlist', label: 'Watchlist', short: 'Watchlist', icon: 'bookmark', href: diineHref.watchlist },
-    { id: 'performance', label: 'Performance', short: 'Performance', icon: 'chart-line', href: diineHref.performance },
+    ...(LAB_ON ? [
+      { id: 'portfolio', label: 'Paper portfolio', short: 'Portfolio', icon: 'banknote', href: '#portfolio' },
+      { id: 'lab', label: 'DIINE Lab', short: 'Lab', icon: 'microscope', href: '#lab' },
+    ] : [{ id: 'performance', label: 'Performance', short: 'Performance', icon: 'chart-line', href: diineHref.performance }]),
   ] : []),
   { id: 'markets', label: 'Research', short: 'Research', icon: 'table', href: diineHref.markets },
-  { id: 'model', label: 'Methodology', short: 'Method', icon: 'microscope', href: diineHref.model },
+  { id: 'model', label: 'Methodology', short: 'Method', icon: LAB_ON ? 'book-open' : 'microscope', href: diineHref.model },
 ];
 
 function Header({ nav, status, live, research }) {
@@ -84,12 +101,13 @@ function Footer() {
       <div className="ds-footer-in">
         <p className="ds-footer-note">
           <Icon n="shield" size={14} />
-          <span>DIINE is a research tool. Recommendations are analysis, not financial advice, and DIINE never places orders. Probabilities move away from the market only through models that passed out-of-sample tests; experimental estimates are labelled as such. Smart-money findings are not evidence that anyone traded on inside information. Wallets appear only as public pseudonymous addresses; DIINE never infers who controls them.</span>
+          <span>DIINE is a research tool. Recommendations are analysis, not financial advice, and DIINE never places real orders: its portfolios are paper trading, simulated on live order books. Probabilities move away from the market only through models that passed out-of-sample tests; experimental estimates are labelled as such. Smart-money findings are not evidence that anyone traded on inside information. Wallets appear only as public pseudonymous addresses; DIINE never infers who controls them.</span>
         </p>
         <p className="ds-footer-links">
           <span>Data: Kalshi and Polymarket public APIs</span>
           <a href={diineHref.model}>Methodology</a>
-          <a href={diineHref.performance}>Track record</a>
+          <a href={LAB_ON ? '#lab-performance' : diineHref.performance}>Track record</a>
+          {LAB_ON && <a href="#lab">DIINE Lab</a>}
           <a href={`${BANTHOM_URL}#app-dashboard`}>Banthom terminal</a>
           <a href={`${BANTHOM_URL}#methodology`}>Banthom data methodology</a>
         </p>
@@ -141,6 +159,9 @@ function Router() {
   else if (route.page === 'opportunity') page = <DiineOpportunity key={route.id} id={route.id} />;
   else if (route.page === 'research') page = RESEARCH_ON ? <DiineResearch view={route.view} /> : <Off />;
   else if (route.page === 'rec') page = RESEARCH_ON ? <DiineRecommendation key={route.id} id={route.id} /> : <Off />;
+  else if (route.page === 'lab') page = <DiineLab key={`${route.view}-${route.id || ''}`} view={route.view} id={route.id} />;
+  else if (route.page === 'decision') page = <DecisionPage key={route.id} id={route.id} />;
+  else if (route.page === 'portfolio') page = <PortfolioPage key={route.model || 'champion'} model={route.model} />;
   else page = <NotFound />;
   return (
     <div className="ds">

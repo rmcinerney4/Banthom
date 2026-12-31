@@ -11,6 +11,7 @@ import * as reviews from './server/reviews.mjs';
 import * as diine from './server/diine/engine.mjs';
 import { explainWithLLM, llmConfigured } from './server/diine/explain.mjs';
 import { createResearch } from './server/research/index.mjs';
+import { createLearning } from './server/learning/index.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -34,7 +35,10 @@ diine.init(hub, VENUES, matcher);
 // The research engine (DIINE 1.0): independent engines, qualification, adversarial review and the ledger.
 const research = createResearch({ venues: VENUES, hub, diine, file: path.join(path.dirname(diine.CONFIG.file), 'diine-research.json'), enabled: diine.CONFIG.enabled && process.env.DIINE_RESEARCH !== 'false' });
 diine.onAnalysis(research.onAnalysis);
-config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured(), research: research.CONFIG.enabled };
+// DIINE Lab 2.0: the learning system (decision record, paper portfolios, postmortems, feedback, models).
+const lab = createLearning({ research, hub, venues: VENUES, file: process.env.DIINE_LAB_FILE || path.join(path.dirname(diine.CONFIG.file), 'diine-lab.sqlite'), enabled: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false' });
+research.setHooks(lab.hooks);
+config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured(), research: research.CONFIG.enabled, lab: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false' };
 
 // ---- Pages: each built site wrapped in a full document, with the runtime config injected.
 // DIINE is its own site: at /diine on Banthom's address, and at / on any host listed in DIINE_HOSTS
@@ -148,6 +152,20 @@ function reviewAuth(req) {
   failures.set(ip, { n: f && f.until > Date.now() ? f.n + 1 : 1, until: Date.now() + 10 * 60e3 });
   return { status: 401, error: 'Wrong password.' };
 }
+// Owner actions in DIINE Lab (feedback, promotions, autonomy, experiments) use the same password.
+// Reading the Lab needs none; a request that sends a wrong password counts toward the same lockout.
+function ownerAuth(req) {
+  if (!REVIEW_KEY) return { status: 503, error: 'Owner actions need the REVIEW_KEY variable, which is not set on this server.' };
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const f = failures.get(ip);
+  if (f && f.n >= 10 && f.until > Date.now()) return { status: 429, error: 'Too many wrong passwords. Try again in ten minutes.' };
+  if (!req.headers['x-review-key']) return { status: 401, error: 'This needs the owner password.' };
+  if (crypto.timingSafeEqual(digest(req.headers['x-review-key']), digest(REVIEW_KEY))) { failures.delete(ip); return null; }
+  if (failures.size > 5000) failures.clear();
+  failures.set(ip, { n: f && f.until > Date.now() ? f.n + 1 : 1, until: Date.now() + 10 * 60e3 });
+  return { status: 401, error: 'Wrong password.' };
+}
+const isOwner = (req) => !!req.headers['x-review-key'] && !ownerAuth(req);
 function readBody(req, max = 4096) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -218,7 +236,11 @@ async function diineRoute(req, res, p, url) {
   if (p === '/api/diine/stream') return diine.subscribe(req, res);
   if (p.startsWith('/api/diine/research')) {
     if (!research.CONFIG.enabled) return json(req, res, 503, { error: 'The research engine is switched off (DIINE_RESEARCH=false).' });
-    if (p === '/api/diine/research') return json(req, res, 200, research.overview());
+    if (p === '/api/diine/research') {
+      const o = research.overview();
+      if (lab.autonomyLevel() === 0) return json(req, res, 200, { ...o, top: [], developing: [], autonomy: 0, noRecommendation: { ...(o.noRecommendation || {}), text: 'DIINE is at autonomy level 0 (research only): it keeps researching and recording decisions but publishes no recommendations. The owner can change this in DIINE Lab.' } });
+      return json(req, res, 200, o);
+    }
     if (p === '/api/diine/research/news') return json(req, res, 200, research.news());
     if (p === '/api/diine/research/arbitrage') return json(req, res, 200, research.arbitrage());
     if (p === '/api/diine/research/performance') return json(req, res, 200, research.performance());
@@ -255,11 +277,73 @@ async function diineRoute(req, res, p, url) {
   return json(req, res, 404, { error: 'Not found.' });
 }
 
+// ---- DIINE Lab: reads are open like the rest of DIINE (the owner's written feedback is shown only with the
+// password); every change needs the owner password.
+const out = (req, res, r) => (r && r.status && r.error ? json(req, res, r.status, r) : r && r.ok === false ? json(req, res, r.status || 400, r) : json(req, res, 200, r));
+async function labRoute(req, res, p, url) {
+  if (!lab.ready()) { const o = lab.overview(); return json(req, res, p === '/api/diine/lab' ? 200 : 503, p === '/api/diine/lab' ? o : { error: `DIINE Lab is not available: ${o.reason}` }); }
+  const owner = isOwner(req);
+  // The owner's feedback is private: without the password only its existence and time are shown.
+  const redact = (fb) => (owner ? fb : { id: fb.id, at: fb.at, target_type: fb.target_type, decision: fb.decision, tags: [], concerns: [], text: null, stance: null, investigation: [], interpretation: null, redacted: true });
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    if (limited(req, 'lab', 120)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
+    if (p === '/api/diine/lab') return json(req, res, 200, { ...lab.overview(), owner });
+    if (p === '/api/diine/lab/portfolio') return out(req, res, lab.portfolio(url.searchParams.get('model')));
+    if (p === '/api/diine/lab/decisions') return out(req, res, lab.decisions(url.searchParams));
+    if (p === '/api/diine/lab/postmortems') return out(req, res, lab.postmortems(url.searchParams));
+    if (p === '/api/diine/lab/feedback') { const r = lab.feedback(); return r.error ? out(req, res, r) : json(req, res, 200, { ...r, rows: r.rows.map(redact), record: owner ? r.record : null, owner }); }
+    if (p === '/api/diine/lab/investigations') return out(req, res, lab.investigations());
+    if (p === '/api/diine/lab/knowledge') return out(req, res, lab.knowledge());
+    if (p === '/api/diine/lab/weaknesses') return out(req, res, lab.weaknesses());
+    if (p === '/api/diine/lab/missed') return out(req, res, lab.missed());
+    if (p === '/api/diine/lab/models') return out(req, res, lab.models());
+    if (p === '/api/diine/lab/reports') return out(req, res, lab.reports());
+    if (p === '/api/diine/lab/risk') return out(req, res, lab.risk(url.searchParams.get('model')));
+    if (p === '/api/diine/lab/autonomy') return out(req, res, lab.autonomy());
+    if (p === '/api/diine/lab/integrity') return out(req, res, lab.integrity());
+    if (p === '/api/diine/lab/history') return out(req, res, lab.history(url.searchParams, owner));
+    if (p === '/api/diine/lab/intelligence') return out(req, res, lab.intelligence());
+    let m = p.match(/^\/api\/diine\/lab\/decisions\/(d[a-z0-9]{8,24})$/);
+    const pmRedact = (pm) => (owner || !pm || !pm.data ? pm : { ...pm, data: { ...pm.data, feedback: undefined } });
+    if (m) { const r = lab.decision(m[1]); return r.error ? out(req, res, r) : json(req, res, 200, { ...r, feedback: r.feedback.map(redact), postmortem: pmRedact(r.postmortem) }); }
+    m = p.match(/^\/api\/diine\/lab\/postmortems\/((?:pm|d)[a-z0-9]{8,24})$/);
+    if (m) { const r = lab.postmortem(m[1]); return r.error ? out(req, res, r) : json(req, res, 200, pmRedact(r)); }
+    m = p.match(/^\/api\/diine\/lab\/investigations\/(i[a-z0-9]{8,24})$/);
+    if (m) return out(req, res, lab.investigation(m[1]));
+    m = p.match(/^\/api\/diine\/lab\/reports\/(rep[a-z0-9]{8,24})$/);
+    if (m) return out(req, res, lab.report(m[1]));
+    return json(req, res, 404, { error: 'Not found.' });
+  }
+  if (req.method !== 'POST') return json(req, res, 405, { error: 'Use GET or POST.' });
+  let body;
+  try { body = await readBody(req, 16384); } catch (err) { return json(req, res, 400, { error: err.message }); }
+  if (p === '/api/diine/lab/ask') {
+    if (limited(req, 'lab-ask', body && body.mode === 'llm' ? 6 : 30)) return json(req, res, 429, { error: 'Too many questions. Try again in a minute.' });
+    const ownerAsk = body && (body.mode === 'llm' || body.confirm) ? isOwner(req) : owner;
+    try { return out(req, res, await lab.ask(body || {}, ownerAsk)); } catch (err) { return json(req, res, err.status || 502, { error: err.message }); }
+  }
+  if (limited(req, 'lab-write', 20)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
+  const denied = ownerAuth(req);
+  if (denied) return json(req, res, denied.status, { error: denied.error });
+  if (p === '/api/diine/lab/feedback') return out(req, res, lab.submitFeedback(body || {}));
+  if (p === '/api/diine/lab/models') return out(req, res, lab.createExperiment(body || {}));
+  if (p === '/api/diine/lab/autonomy') return out(req, res, lab.setAutonomy(body || {}));
+  if (p === '/api/diine/lab/login') return json(req, res, 200, { ok: true });
+  let m = p.match(/^\/api\/diine\/lab\/models\/([a-z0-9.-]{3,60})\/promote$/);
+  if (m) return out(req, res, lab.promote(m[1], body || {}));
+  m = p.match(/^\/api\/diine\/lab\/portfolio\/([a-z0-9.-]{3,60})\/breaker$/);
+  if (m) return out(req, res, lab.clearBreaker(m[1]));
+  m = p.match(/^\/api\/diine\/lab\/portfolio\/([a-z0-9.-]{3,60})\/epoch$/);
+  if (m) return out(req, res, lab.newEpoch(m[1], body || {}));
+  return json(req, res, 404, { error: 'Not found.' });
+}
+
 async function route(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   if (p.startsWith('/api/review/') && (req.method === 'GET' || req.method === 'POST')) return reviewRoute(req, res, p);
   if (p.startsWith('/api/diine/explain/') && req.method === 'POST') return diineRoute(req, res, p, url);
+  if (p.startsWith('/api/diine/lab')) return labRoute(req, res, p, url);
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return send(req, res, 405, 'Method not allowed', 'text/plain; charset=utf-8', { allow: 'GET, HEAD' });
   }
@@ -331,7 +415,7 @@ server.listen(PORT, () => {
   for (const v of Object.values(VENUES)) if (v.enabled) v.mod.start();
   if (matcher) matcher.start();
   diine.start().catch((err) => console.warn(`[diine] failed to start: ${err.message}`));
-  research.start().catch((err) => console.warn(`[research] failed to start: ${err.message}`));
+  research.start().then(() => lab.start()).catch((err) => console.warn(`[research] failed to start: ${err.message}`));
 });
 
 for (const sig of ['SIGTERM', 'SIGINT']) {

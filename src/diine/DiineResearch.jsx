@@ -6,6 +6,7 @@ import { Icon, Button, Badge, Panel, EmptyState, PageHeader, Skeleton, InfoTip, 
 import { usePolled, useRealNow } from '../data/live.js';
 import { fmtAge, fmtInt, fmtCentsAuto, fmtDateTimeShort, cx, isNum, DASH } from '../lib/format.js';
 import { DAPI, diineHref, fmtUsd, fmtDays, useDiineTitle, useLive } from './common.jsx';
+import { LAB_ON, FeedbackPanel, labHref } from './labkit.jsx';
 
 const { useState, useEffect } = React;
 
@@ -93,6 +94,7 @@ function sourcesOf(r) { return (r.sources || []).filter((s) => s.url); }
 
 export function RecCard({ r, now }) {
   const top = r.tier === 'top';
+  const [fb, setFb] = useState(false);
   const srcs = sourcesOf(r);
   return (
     <article className={cx('rc', top ? 'rc-top' : 'rc-dev')} aria-labelledby={`rc-${r.id}`}>
@@ -138,7 +140,9 @@ export function RecCard({ r, now }) {
           )}
           {r.market.url && <Button size="sm" variant="ghost" href={r.market.url} target="_blank" rel="noopener noreferrer" iconRight="external-link">Open market</Button>}
           <WatchButton item={{ id: r.id, kind: 'rec', title: r.title }} />
+          {LAB_ON && <Button size="sm" variant="ghost" icon="message-square" aria-expanded={fb} onClick={() => setFb(!fb)}>Feedback</Button>}
         </div>
+        {LAB_ON && fb && <FeedbackPanel compact targetType={r.decisionId ? 'decision' : 'recommendation'} targetId={r.decisionId || r.id} title={r.title} />}
       </footer>
     </article>
   );
@@ -178,7 +182,8 @@ function Rejected({ rows }) {
   return (
     <details className="rc-rejected">
       <summary>Rejected in the last cycle ({rows.length})</summary>
-      <ul>{rows.map((r) => <li key={r.id}><strong>{r.action}</strong> {r.title} <span className="muted small">({r.origin})</span><ul className="muted small">{r.why.slice(0, 3).map((w) => <li key={w}>{w}</li>)}</ul></li>)}</ul>
+      <ul>{rows.map((r) => <li key={r.id}><strong>{r.action}</strong> {LAB_ON && r.decisionId ? <a href={labHref.decision(r.decisionId)}>{r.title}</a> : r.title} <span className="muted small">({r.origin})</span><ul className="muted small">{r.why.slice(0, 3).map((w) => <li key={w}>{w}</li>)}</ul></li>)}</ul>
+      {LAB_ON && <p className="muted small">Rejected candidates stay on the record and are graded when their markets resolve: see <a href={labHref.lab('weaknesses')}>missed opportunities</a>.</p>}
     </details>
   );
 }
@@ -373,7 +378,7 @@ function BinsChart({ bins, label }) {
     </svg>
   );
 }
-function PerformanceView() {
+export function PerformanceView() {
   const { data, error, loading, retry } = usePolled(DAPI.researchPerformance, 120000, { keep: true });
   if (!data && loading) return <Loading h={120} n={3} />;
   if (!data && error) return <Unreachable error={error} retry={retry} />;
@@ -571,6 +576,12 @@ export function DiineRecommendation({ id }) {
           <ul className="rc-srclist" id="sources">{sourcesOf(v).map((s) => <li key={s.url + s.label}><a href={s.url} target="_blank" rel="noopener noreferrer nofollow">{s.label}</a>{isNum(s.at) && <span className="muted small"> · {fmtDateTimeShort(s.at)}</span>}</li>)}</ul>
           {v.missing && v.missing.length > 0 && <p className="muted small">Not available: {v.missing.join(' ')}</p>}
         </Panel>
+        {LAB_ON && (
+          <Panel className="s-12" title="Feedback and learning" level={2} sub="Tell DIINE what you think of this recommendation. It checks your view against what it recorded and tests what it can; your view never changes a recommendation directly.">
+            {v.decisionId && <p className="small"><a href={labHref.decision(v.decisionId)}>Decision record in DIINE Lab</a>: what DIINE knew, every revision, each model’s verdict, paper orders and, after resolution, the postmortem.</p>}
+            <FeedbackPanel targetType={v.decisionId ? 'decision' : 'recommendation'} targetId={v.decisionId || v.id} title={v.title} />
+          </Panel>
+        )}
         {L && <div className="s-12"><LedgerPanel L={L} /></div>}
       </div>
       <p className="muted small">Last re-evaluated {fmtDateTimeShort(v.lastEvaluatedAt)} ({ago(now, v.lastEvaluatedAt)}) · research engine {v.modelVersion}. Analysis, not financial advice; DIINE never places orders.</p>

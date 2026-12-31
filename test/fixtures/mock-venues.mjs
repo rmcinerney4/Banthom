@@ -60,6 +60,16 @@ const R = process.env.MOCK_RESEARCH === '1' ? researchData(NOW) : null;
 if (R) { kSeries.push(...R.series); kEvents.push(...R.events); }
 const kMarkets = new Map(kEvents.flatMap((e) => e.markets.map((m) => [m.ticker, m])));
 const kEventOf = (t) => kEvents.find((e) => e.event_ticker === t);
+// MOCK_RESOLVE_S=n (research scenarios only): n seconds after start, the live Bitcoin ladder settles. Each
+// strike resolves Yes if it is at or below the spot price, and the markets leave the active list, as on
+// Kalshi, so the learning system has to find their outcomes.
+if (R && Number(process.env.MOCK_RESOLVE_S) > 0) {
+  setTimeout(() => {
+    const e = kEventOf('KXBTCD-LIVE');
+    for (const m of e.markets) { m.status = 'settled'; m.result = Number(m.floor_strike) <= R.spot ? 'yes' : 'no'; m.close_time = new Date().toISOString(); m.settlement_ts = new Date().toISOString(); }
+    console.log(`[mock] KXBTCD-LIVE settled at spot ${Math.round(R.spot)}: ${e.markets.map((m) => `${m.floor_strike} ${m.result}`).join(', ')}`);
+  }, Number(process.env.MOCK_RESOLVE_S) * 1000);
+}
 
 // Hourly candles for 7 days: [{t, bid, ask, vol}]
 function kCandles(ticker) {
@@ -146,7 +156,7 @@ function kalshi(url, res) {
       return send({ markets: pool.filter((x) => x.event_ticker.startsWith(`${q.get('series_ticker')}-`) && Date.parse(x.close_time) >= lo && Date.parse(x.close_time) <= hi), cursor: '' });
     }
     if (q.get('status') === 'settled') return send({ markets: [kSettled], cursor: '' });
-    return send({ markets: [...kMarkets.values()], cursor: '' });
+    return send({ markets: [...kMarkets.values()].filter((x) => x.status === 'active'), cursor: '' });
   }
   m = p.match(/^\/markets\/([^/]+)\/orderbook$/);
   if (m) { const mk = kMarkets.get(m[1]); return mk ? send({ orderbook_fp: kBook(mk) }) : send({ error: 'not found' }, 404); }

@@ -25,7 +25,7 @@ import { pairOf, marketEstimate } from './crypto.mjs';
 import { analyzeRules } from './resolution.mjs';
 import { executionQuality } from './execution.mjs';
 import { scoreCandidate, convictionOf, FAMILY_LABEL, TRUSTED } from './score.mjs';
-import { qualify, GATES } from './qualify.mjs';
+import { qualify, GATES, developingOk } from './qualify.mjs';
 import { review } from './adversary.mjs';
 import { createLedger, performance, suspensions } from './ledger.mjs';
 import { evaluateEngine, evaluateForward, VAL } from './validation.mjs';
@@ -73,6 +73,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
     ladderCursor: 0, ruleCache: new Map(), calendar: [], suspended: new Set(), suspensions: [],
   };
   const V = venues;
+  let hooks = null; // DIINE Lab (learning system): championPolicy, onEvaluated, onCycle
   const errorsPush = (where, err) => { st.errors.push({ at: Date.now(), where, message: String((err && err.message) || err).slice(0, 200) }); if (st.errors.length > 40) st.errors.splice(0, st.errors.length - 40); };
 
   // ---------------------------------------------------------------- Persistence
@@ -659,14 +660,27 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
       const top = []; const developing = []; const rejected = [];
       const suspended = st.suspended || new Set();
       for (const c of res.candidates) {
-        const s = scoreCandidate(c);
-        const q = qualify(c, s, { suspended, now });
-        const rv = review(c, s, { efficiency: c.efficiency, now });
-        let tier = 'rejected';
-        if (q.passed && rv.passed) tier = 'top';
-        else if (!q.rejects.length && developingOk(q, rv, s)) tier = 'developing';
+        const s0 = scoreCandidate(c);
+        const q0 = qualify(c, s0, { suspended, now });
+        const rv0 = review(c, s0, { efficiency: c.efficiency, now });
+        let tier0 = 'rejected';
+        if (q0.passed && rv0.passed) tier0 = 'top';
+        else if (!q0.rejects.length && developingOk(q0, rv0, s0)) tier0 = 'developing';
+        // The published verdict is the champion model's (DIINE Lab). With the original champion it is the
+        // evaluation above, unchanged.
+        const base = { s: s0, q: q0, rv: rv0, tier: tier0 };
+        let pub = base;
+        if (hooks && hooks.championPolicy) { const ev = hooks.championPolicy({ c, ...base, suspended, now }); if (ev) pub = { s: ev.s, q: ev.q, rv: ev.rv, tier: ev.tier, ruleHits: ev.ruleHits }; }
+        const { s, q, rv, tier } = pub;
         const view = viewOf(c, s, q, rv, tier, null, now);
-        if (tier === 'rejected') { rejected.push({ ...view, why: [...q.rejects.map((r) => r.text), ...q.gates.filter((g) => g.status !== 'pass').map((g) => `${g.label}: ${g.text}`), ...rv.challenges.filter((x) => x.verdict === 'fail').map((x) => `${x.question} ${x.finding}`)].slice(0, 6) }); continue; }
+        if (pub.ruleHits && pub.ruleHits.length) view.modelRules = pub.ruleHits.map((r) => r.text);
+        if (tier === 'rejected') {
+          const why = [...(pub.ruleHits || []).map((r) => `Champion model rule: ${r.text}`), ...q.rejects.map((r) => r.text), ...q.gates.filter((g) => g.status !== 'pass').map((g) => `${g.label}: ${g.text}`), ...rv.challenges.filter((x) => x.verdict === 'fail').map((x) => `${x.question} ${x.finding}`)].slice(0, 6);
+          const rv2 = { ...view, why };
+          if (hooks && hooks.onEvaluated) { const h = hooks.onEvaluated({ c, base, pub, view: rv2, rec: null, now, suspended }); if (h) rv2.decisionId = h.decisionId; }
+          rejected.push(rv2);
+          continue;
+        }
         const rec = st.ledger.publish({
           market: { ...c.market }, side: c.side, tier, conviction: view.conviction, execPriceCents: s.ev ? s.ev.costCents : null,
           p: s.probability.moved ? s.probability.p : c.market.mid / 100, pLo: s.probability.lo, pHi: s.probability.hi, experimentalQ: s.experimental ? s.experimental.q : null,
@@ -674,6 +688,7 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
           engines: c.estimates.map((e) => `${e.engine}:${e.status}`), primaryEngine: c.origin, families: s.evidence.families.map((f) => f.family), sources: view.sources, newsIds: c.news.map((n) => n.id), thesis: view.thesis,
         }, now);
         const v = { ...view, id: rec.id, publishedAt: rec.publishedAt, ledger: { evaluations: rec.evaluations, firstTier: rec.firstTier } };
+        if (hooks && hooks.onEvaluated) { const h = hooks.onEvaluated({ c, base, pub, view: v, rec, now, suspended }); if (h) v.decisionId = h.decisionId; }
         st.recViews.set(rec.id, v);
         (tier === 'top' ? top : developing).push(v);
       }
@@ -688,25 +703,17 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
       await latencyPass(now);
       validate(now);
       st.lastRunAt = now; st.lastRunMs = Date.now() - now;
-      log(`[research] cycle ${st.cycle}: ${res.examined} markets with estimates, ${res.prescreened} worth a look, ${res.candidates.length} reviewed → ${top.length} top, ${developing.length} developing, ${rejected.length} rejected; ladder arbitrage ${res.arbitrage.filter((a) => a.sets > 0).length}; ledger ${st.ledger.recs.size}; stories ${st.news.stories.size}, facts ${st.facts.length}; replay ${st.replay.ladder.length}/${st.replay.crypto.length} rows (${st.replay.queue.length} events queued); forward ${st.shadow.length} (${st.shadow.filter((r) => r.y != null).length} graded); latency ${st.latency.episodes.length} episodes; engines ${Object.entries(st.validation).map(([k2, v2]) => `${k2} ${v2.suspended ? 'suspended' : v2.status}`).join(', ')}; ${Math.round(st.lastRunMs / 1000)}s; rss ${Math.round(process.memoryUsage().rss / 1048576)} MB`);
+      if (hooks && hooks.onCycle) { try { hooks.onCycle({ now, rowOf, ok: true, ms: st.lastRunMs, info: { cycle: st.cycle, examined: res.examined, reviewed: res.candidates.length, top: top.length, developing: developing.length, rejected: rejected.length } }); } catch (err) { errorsPush('lab cycle', err); } }
+      log(`[research] cycle ${st.cycle}: ${res.examined} markets with estimates, ${res.prescreened} worth a look, ${res.candidates.length} reviewed → ${top.length} top, ${developing.length} developing, ${rejected.length} rejected; ladder arbitrage ${res.arbitrage.filter((a) => a.sets > 0).length}; ledger ${st.ledger.recs.size}; stories ${st.news.stories.size}, facts ${st.facts.length}; replay ${st.replay.ladder.length}/${st.replay.crypto.length} rows (${st.replay.queue.length} events queued); forward ${st.shadow.length} (${st.shadow.filter((r) => r.y != null).length} graded); latency ${st.latency.episodes.length} episodes; engines ${Object.entries(st.validation).map(([k2, v2]) => `${k2} ${v2.suspended ? 'suspended' : v2.status}`).join(', ')}; ${Math.round(st.lastRunMs / 1000)}s; ${(() => { const mu = process.memoryUsage(); return `rss ${Math.round(mu.rss / 1048576)} MB (heap ${Math.round(mu.heapUsed / 1048576)}, external ${Math.round(mu.external / 1048576)}, buffers ${Math.round(mu.arrayBuffers / 1048576)})`; })()}`);
       void live;
     } catch (err) {
       errorsPush('cycle', err);
       log(`[research] cycle failed: ${err.stack || err.message}`);
+      if (hooks && hooks.onCycle) { try { hooks.onCycle({ now, rowOf, ok: false, ms: Date.now() - now, info: { cycle: st.cycle, error: String(err.message).slice(0, 200) } }); } catch { /* lab reports its own errors */ } }
     } finally {
       st.running = false;
       await save();
     }
-  }
-  function developingOk(q, rv, s) {
-    // Clears the edge and cost tests on the best available estimate, and fails only gates that more
-    // evidence or more validation history could satisfy.
-    const ev = s.modelConfidence.level === 'experimental' ? s.evExperimental : s.ev;
-    if (!ev || !(ev.perDollar >= GATES.minEV) || !(ev.edgeCents >= GATES.minEdgePP)) return false;
-    const soft = new Set(['validated', 'independent', 'edge', 'ev', 'liquidity', 'execution']);
-    if (q.gates.some((g) => g.status === 'fail' && !soft.has(g.key))) return false;
-    const hardChallenges = new Set(['reacted', 'contradiction', 'resolution', 'hedging']);
-    return !rv.challenges.some((c) => c.verdict === 'fail' && hardChallenges.has(c.key));
   }
 
   let started = false;
@@ -749,9 +756,9 @@ export function createResearch({ venues, hub, diine, log = console.log, file = n
   }
   const brief = (v) => { const { challenges, sensitivity, gates, rejects, resolution, news, estimates, ...rest } = v; return { ...rest, gatesPassed: gates.filter((g) => g.status === 'pass').length, gatesTotal: gates.length, failedGates: gates.filter((g) => g.status !== 'pass').map((g) => g.key), concerns: challenges.filter((x) => x.verdict !== 'pass').map((x) => x.key), estimates: estimates.map((e) => ({ engine: e.engine, label: e.label, q: e.q, status: e.status })), newsCount: news.length }; };
   return {
-    CONFIG, start, cycle, onAnalysis, state: st,
+    CONFIG, start, cycle, onAnalysis, state: st, setHooks: (h) => { hooks = h; },
     status: () => ({ enabled: CONFIG.enabled, version: RESEARCH_VERSION, cycle: st.cycle, running: st.running, lastRunAt: st.lastRunAt, lastRunSeconds: st.lastRunMs == null ? null : Math.round(st.lastRunMs / 1000), nextRunAt: st.nextRunAt, top: st.current.top.length, developing: st.current.developing.length, ledger: st.ledger.recs.size, errors: st.errors.slice(-5) }),
-    overview: () => ({ status: { cycle: st.cycle, lastRunAt: st.lastRunAt, nextRunAt: st.nextRunAt, running: st.running, version: RESEARCH_VERSION }, top: st.current.top.map(brief), developing: st.current.developing.map(brief), noRecommendation: noRecommendation(), counts: { examined: st.current.examined || 0, reviewed: st.current.reviewed || 0, rejected: st.current.rejected.length }, rejected: st.current.rejected.slice(0, 15).map((r) => ({ id: r.candidateId, title: r.title, venue: r.market.venue, marketId: r.market.id, action: r.action, origin: r.originLabel, why: r.why })), gates: GATES }),
+    overview: () => ({ status: { cycle: st.cycle, lastRunAt: st.lastRunAt, nextRunAt: st.nextRunAt, running: st.running, version: RESEARCH_VERSION }, top: st.current.top.map(brief), developing: st.current.developing.map(brief), noRecommendation: noRecommendation(), counts: { examined: st.current.examined || 0, reviewed: st.current.reviewed || 0, rejected: st.current.rejected.length }, rejected: st.current.rejected.slice(0, 15).map((r) => ({ id: r.candidateId, decisionId: r.decisionId || null, title: r.title, venue: r.market.venue, marketId: r.market.id, action: r.action, origin: r.originLabel, why: r.why })), gates: GATES }),
     rec: (id) => {
       const v = st.recViews.get(id);
       const rec = st.ledger.get(id);

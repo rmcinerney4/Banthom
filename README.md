@@ -101,7 +101,23 @@ test, or "No recommendation".
 - **New sources** are all free and keyless: the Federal Reserve feed, the BLS calendar and data API, and
   Coinbase candles. SEC EDGAR is opt-in, via `DIINE_CONTACT`.
 
-- Code: `server/diine/`, `server/research/` and `src/diine/`.
+DIINE Lab 2.0 (`server/learning/`) is the learning system around the research engine, at `/diine#lab` and
+`/diine#portfolio`:
+
+- **A decision record** of every candidate reviewed in depth, rejected ones included, with what DIINE knew
+  at the time, in an append-only, hash-chained journal (SQLite, verified daily). Nothing is edited after
+  the outcome; portfolios are never reset.
+- **Paper portfolios** for the champion model, challengers and experiments: orders after a simulated
+  latency on fresh order books, partial and failed fills, fees, capital locked until settlement, marks at
+  the bid, under fixed risk limits no model can change (fractional Kelly on the lower probability bound,
+  position, correlated-group, exposure and cash limits, drawdown breaker, daily loss limit).
+- **Postmortems** that judge the decision apart from the outcome, **owner feedback** checked against the
+  record, **hypotheses** tested only on later decisions (with multiple-comparison control), a knowledge
+  base, missed-opportunity tracking, daily, weekly and monthly reviews, autonomy levels 0–2 (3–5 locked),
+  and an assistant that answers from the record.
+- Full description: `docs/diine-lab.md`. Owner actions use the `REVIEW_KEY` password.
+
+- Code: `server/diine/`, `server/research/`, `server/learning/` and `src/diine/`.
   - `server/diine/` holds the detection model, statistics, calibration, news timing, live books, briefs,
     opportunity maths, validation, backtest, store, the engine and the optional AI summary.
   - The previous model (0.1) still runs alongside for comparison.
@@ -109,7 +125,7 @@ test, or "No recommendation".
 - Detection history and backtest results are saved next to `REVIEWS_FILE` (on the Railway volume in production).
 - `DIINE_ENABLED=false` switches it off; `ANTHROPIC_API_KEY` turns on optional AI summaries.
 - Full description, scores, classes, validation, backtest, sources and limits: `docs/diine.md`.
-- `npm test` runs the model tests and end-to-end tests against `test/fixtures/mock-venues.mjs` (with `MOCK_RESEARCH=1` for the research scenarios).
+- `npm test` runs the model tests and end-to-end tests against `test/fixtures/mock-venues.mjs` (with `MOCK_RESEARCH=1` for the research scenarios, and `MOCK_RESOLVE_S` to settle the live Bitcoin ladder partway through).
 
 ## Memory
 
@@ -118,7 +134,10 @@ test at production scale (160,000 Kalshi and 200,000 Polymarket markets, both re
 being queried) peaked at about 400 MB RSS. DIINE keeps bounded state on top: compact digests of its
 last 60 market analyses, at most 8 cached trade lists per venue, 30 days of detections. `npm start` lets Node's heap grow to 640 MB, which fits
 Railway's 1 GB per-service limit; raise both together if the venues grow a lot. Each collector
-logs heap and RSS after every pass.
+logs heap and RSS after every pass, and each research cycle logs heap, external and buffer memory.
+`npm start` also sets `MALLOC_ARENA_MAX=2`: in production the heap stayed flat while RSS crept up, which
+points at native allocations; fewer malloc arenas keep that fragmentation down. DIINE Lab keeps its record
+on disk (SQLite with a 4 MB page cache), not in memory.
 
 ## Deploy (Railway)
 
