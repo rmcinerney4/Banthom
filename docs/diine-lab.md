@@ -272,7 +272,7 @@ dependency-free Node (only esbuild to build), with a 1 GB memory limit and a 500
 
 | Tool | Decision | Why |
 |---|---|---|
-| SQLite (`node:sqlite`, built into Node 22) | **Used** for the record | No install, one file on the volume, transactions and triggers for append-only tables. Still marked experimental in Node 22 (a release candidate since Node 25.7, and marked stable in Node's development docs); the server already uses it for the calibration store. |
+| SQLite (`node:sqlite`, built into Node 22) | **Used** for the record | No install, one file on the volume, transactions and triggers for append-only tables. Still marked experimental in Node 22 (a release candidate since Node 25.7); the server already uses it for the calibration store. |
 | DuckDB | Not now | Fast for analytics, but the Node package ships native binaries and the record is small enough for SQLite. Revisit for heavy offline analysis. |
 | PostgreSQL + pgvector | Not now | A second service to run and pay for; similarity is a structured match on recorded features, which is explainable. |
 | MLflow | Not used; its ideas are built in | Model registry (versions, roles, promotions, rollback) and experiment tracking (forward records per model) live in the same database. MLflow is a Python server. |
