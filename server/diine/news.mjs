@@ -141,3 +141,32 @@ export function timingAt(cov, t0, { recentHours = NEWS.recentHours } = {}) {
     examples: [...recent].reverse().slice(0, 4),
   };
 }
+
+// ---------------------------------------------------------------- Intelligence Radar queries
+// Both go through the same slow lane, cache and circuit breaker as the scanner's lookups.
+// Article counts per 15 minutes for a query (timelinevolraw: raw counts plus the total GDELT monitored in
+// each interval, so a surge in the topic can be told from a surge in all news).
+export async function timeline(query, { from, to }) {
+  const key = `tl|${query}|${Math.floor(from / (15 * 60e3))}|${Math.floor(to / (15 * 60e3))}`;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < 15 * 60e3) return hit.v;
+  const data = await request({ query, mode: 'TimelineVolRaw', format: 'json', startdatetime: stamp(from), enddatetime: stamp(to) });
+  const series = (data.timeline && data.timeline[0] && data.timeline[0].data) || [];
+  const points = series.map((p) => ({ t: parseSeen(p.date), n: Number(p.value) || 0, all: Number(p.norm) || null })).filter((p) => p.t != null).sort((a, b) => a.t - b.t);
+  const v = { query, from, to, points, fetchedAt: Date.now(), source: NEWS.source };
+  cache.set(key, { at: Date.now(), v });
+  return v;
+}
+// Headlines for a query (English), oldest first.
+export async function headlines(query, { from, to, max = 75 }) {
+  const key = `hl|${query}|${Math.floor(from / HOUR)}|${Math.floor(to / (15 * 60e3))}|${max}`;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < 15 * 60e3) return hit.v;
+  const data = await request({ query: `${query} sourcelang:english`, mode: 'ArtList', format: 'json', maxrecords: Math.min(250, max), sort: 'DateDesc', startdatetime: stamp(from), enddatetime: stamp(to) });
+  const articles = (data.articles || []).map((a) => ({ t: parseSeen(a.seendate), title: String(a.title || '').slice(0, 240), domain: String(a.domain || ''), url: String(a.url || ''), country: a.sourcecountry || null }))
+    .filter((a) => a.t != null && a.title && /^https?:\/\//.test(a.url)).sort((a, b) => a.t - b.t);
+  const v = { query, from, to, articles, fetchedAt: Date.now(), source: NEWS.source };
+  cache.set(key, { at: Date.now(), v });
+  while (cache.size > 300) cache.delete(cache.keys().next().value);
+  return v;
+}

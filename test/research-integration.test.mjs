@@ -63,7 +63,8 @@ test('the planted crypto mispricing is a Top opportunity that passed every gate'
 test('official facts and single-engine ladder deviations stay Developing, never Top', async () => {
   const { body } = await get('/api/diine/research');
   const dev = body.developing;
-  const fed = dev.find((r) => r.title === 'Fed decision in December?: 25 bps decrease');
+  const month = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'long' }).format(Date.now());
+  const fed = dev.find((r) => r.title === `Fed decision in ${month}?: 25 bps decrease`);
   assert.ok(fed, JSON.stringify(dev.map((r) => r.title)));
   assert.equal(fed.action, 'BUY YES');
   assert.equal(fed.modelConfidence.level, 'structural');

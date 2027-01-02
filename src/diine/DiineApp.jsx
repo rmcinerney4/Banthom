@@ -13,6 +13,7 @@ import { DiineOpportunity } from './DiineOpportunity.jsx';
 import { DiineResearch, DiineRecommendation } from './DiineResearch.jsx';
 import { DiineLab, DecisionPage, PortfolioPage, LAB_VIEW_IDS } from './DiineLab.jsx';
 import { LAB_ON } from './labkit.jsx';
+import { DiineRadar, RADAR_ON } from './DiineRadar.jsx';
 import { DAPI, DIINE_ON, RESEARCH_ON, BANTHOM_URL, diineHref, MonitorBadge, useDiineTitle, DiineMark, useLive, LiveDot } from './common.jsx';
 
 const { useEffect, useLayoutEffect, useRef } = React;
@@ -37,6 +38,12 @@ export function parseDiine(raw) {
     l = h.match(/^portfolio-([a-z0-9.-]{3,60})$/);
     if (l) return { page: 'portfolio', model: l[1], nav: 'portfolio' };
   }
+  if (RADAR_ON) {
+    if (h === 'radar') return { page: 'radar', view: 'board', nav: 'radar' };
+    if (h === 'radar-validation' || h === 'radar-sources') return { page: 'radar', view: h.slice(6), nav: 'radar' };
+    const rs = h.match(/^rs-(s[a-f0-9]{10})$/);
+    if (rs) return { page: 'radar', view: 'situation', id: rs[1], nav: 'radar' };
+  }
   if (h === 'findings' || h === 'arbitrage' || h === 'markets' || h === 'model') return { page: 'home', view: h, nav: h };
   let r = h.match(/^r-(r[a-z0-9]{6,20})$/);
   if (r) return { page: 'rec', id: r[1], nav: 'top' };
@@ -55,6 +62,7 @@ const NAV = [
     { id: 'developing', label: 'Developing', short: 'Developing', icon: 'hourglass', href: diineHref.developing },
     { id: 'news', label: 'News intelligence', short: 'News', icon: 'newspaper', href: diineHref.news },
   ] : []),
+  ...(RADAR_ON ? [{ id: 'radar', label: 'Intelligence Radar', short: 'Radar', icon: 'globe', href: '#radar' }] : []),
   { id: 'findings', label: 'Smart money', short: 'Smart money', icon: 'radar', href: diineHref.findings },
   { id: 'arbitrage', label: 'Arbitrage', short: 'Arbitrage', icon: 'scale', href: diineHref.arbitrage },
   ...(RESEARCH_ON ? [
@@ -161,6 +169,7 @@ function Router() {
   else if (route.page === 'opportunity') page = <DiineOpportunity key={route.id} id={route.id} />;
   else if (route.page === 'research') page = RESEARCH_ON ? <DiineResearch view={route.view} /> : <Off />;
   else if (route.page === 'rec') page = RESEARCH_ON ? <DiineRecommendation key={route.id} id={route.id} /> : <Off />;
+  else if (route.page === 'radar') page = <DiineRadar key={`${route.view}-${route.id || ''}`} view={route.view} id={route.id} />;
   else if (route.page === 'lab') page = <DiineLab key={`${route.view}-${route.id || ''}`} view={route.view} id={route.id} />;
   else if (route.page === 'decision') page = <DecisionPage key={route.id} id={route.id} />;
   else if (route.page === 'portfolio') page = <PortfolioPage key={route.model || 'champion'} model={route.model} />;

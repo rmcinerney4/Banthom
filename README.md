@@ -137,7 +137,25 @@ error).
 - **Contextual Error reports** and permanent regression tests.
 - Full description: `docs/diine-sports.md`.
 
-- Code: `server/diine/`, `server/research/`, `server/learning/`, `server/sports/` and `src/diine/`.
+The Intelligence Radar 1.0 (`server/radar/`, `/diine#radar`) is DIINE's early-warning system for
+geopolitical, political and economic developments.
+
+- **Public sources:** State Department travel advisories, Federal Register public inspection and documents,
+  White House feeds, GDELT volume and headlines, Wikipedia pageviews and the research engine's news. All are
+  free, deduplicated into developments, and kept with the time DIINE first saw them.
+- **Situations:** developments and markets are read into the same terms (countries, event types, assets) and
+  grouped by situation. Discovery runs both ways: from the news and from markets moving or trading unusually.
+- **Informed-trading indicators** on Polymarket, always against baselines and with their innocent
+  explanations: new accounts on one side, dormant wallets, long shots, single-market accounts, coordinated
+  entries, strong records and abnormal volume.
+- **Radar level (not a probability),** combining independent kinds of evidence with correlation discounts.
+  Four stages, a nine-question skeptical review and opportunity checks. War and military-action contracts
+  are signal-only (the DEATH BETS Act).
+- **Forward test:** frozen predictions graded at resolution, an unbiased sample of replayed resolved markets,
+  historical cases (hindsight-selected, never counted), and owner feedback turned into hypotheses.
+- Full description: `docs/diine-radar.md`.
+
+- Code: `server/diine/`, `server/research/`, `server/learning/`, `server/sports/`, `server/radar/` and `src/diine/`.
   - `server/diine/` holds the detection model, statistics, calibration, news timing, live books, briefs,
     opportunity maths, validation, backtest, store, the engine and the optional AI summary.
   - The previous model (0.1) still runs alongside for comparison.

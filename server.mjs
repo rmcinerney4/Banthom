@@ -13,6 +13,7 @@ import { explainWithLLM, llmConfigured } from './server/diine/explain.mjs';
 import { createResearch } from './server/research/index.mjs';
 import { createLearning } from './server/learning/index.mjs';
 import { createSports } from './server/sports/index.mjs';
+import { createRadar } from './server/radar/index.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -39,10 +40,13 @@ const sports = createSports({ kalshi: VENUES.kalshi.mod, hub, enabled: !!VENUES.
 // The research engine (DIINE 1.0): independent engines, qualification, adversarial review and the ledger.
 const research = createResearch({ venues: VENUES, hub, diine, sports, file: path.join(path.dirname(diine.CONFIG.file), 'diine-research.json'), enabled: diine.CONFIG.enabled && process.env.DIINE_RESEARCH !== 'false' });
 diine.onAnalysis(research.onAnalysis);
+// The Intelligence Radar: early warning for geopolitical, political and economic developments (public
+// sources, market activity and wallet behavior combined into situations, with a permanent forward test).
+const radar = createRadar({ venues: VENUES, hub, diine, research, file: path.join(path.dirname(diine.CONFIG.file), 'diine-radar.json'), enabled: diine.CONFIG.enabled && process.env.DIINE_RADAR !== 'false' });
 // DIINE Lab 2.0: the learning system (decision record, paper portfolios, postmortems, feedback, models).
-const lab = createLearning({ research, hub, venues: VENUES, sports, file: process.env.DIINE_LAB_FILE || path.join(path.dirname(diine.CONFIG.file), 'diine-lab.sqlite'), enabled: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false' });
+const lab = createLearning({ research, hub, venues: VENUES, sports, radar, file: process.env.DIINE_LAB_FILE || path.join(path.dirname(diine.CONFIG.file), 'diine-lab.sqlite'), enabled: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false' });
 research.setHooks(lab.hooks);
-config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured(), research: research.CONFIG.enabled, lab: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false', sports: sports.CONFIG.enabled };
+config.diine = { enabled: diine.CONFIG.enabled, llm: llmConfigured(), research: research.CONFIG.enabled, lab: research.CONFIG.enabled && process.env.DIINE_LAB !== 'false', sports: sports.CONFIG.enabled, radar: radar.CONFIG.enabled };
 
 // ---- Pages: each built site wrapped in a full document, with the runtime config injected.
 // DIINE is its own site: at /diine on Banthom's address, and at / on any host listed in DIINE_HOSTS
@@ -256,6 +260,7 @@ async function diineRoute(req, res, p, url) {
     return json(req, res, 404, { error: 'Not found.' });
   }
   if (p.startsWith('/api/diine/sports')) return sportsRoute(req, res, p, url);
+  if (p.startsWith('/api/diine/radar')) return radarRoute(req, res, p, url);
   let m = p.match(/^\/api\/diine\/opportunities\/([a-f0-9]{14})$/);
   if (m) { const o = diine.opportunity(m[1]); return o ? json(req, res, 200, o) : json(req, res, 404, { error: 'This opportunity is no longer current. Opportunities are re-checked every scan.' }); }
   m = p.match(/^\/api\/diine\/(markets|explain)\/(kalshi|polymarket)\/([^/]+)$/);
@@ -301,6 +306,42 @@ function sportsRoute(req, res, p, url) {
   if (m && /^[A-Z0-9]{2,12}:[A-Z0-9]{6,40}$/.test(dec(m[1]))) { const g = sports.game(dec(m[1])); return g ? json(req, res, 200, g) : json(req, res, 404, { error: 'DIINE is not analyzing this game now.' }); }
   m = p.match(/^\/api\/diine\/sports\/market\/([^/]+)$/);
   if (m && /^kalshi:[A-Z0-9._-]{3,80}$/.test(dec(m[1]))) { const g = sports.market(dec(m[1])); return g ? json(req, res, 200, g) : json(req, res, 404, { error: 'DIINE is not analyzing this market now.' }); }
+  void url;
+  return json(req, res, 404, { error: 'Not found.' });
+}
+
+// ---- DIINE Intelligence Radar. Reads are open; feedback and applying a hypothesis need the owner password,
+// and the owner's written feedback is shown only with it.
+async function radarRoute(req, res, p, url) {
+  if (!radar.CONFIG.enabled) return json(req, res, 503, { error: 'The Intelligence Radar is switched off (DIINE_RADAR=false).' });
+  const owner = isOwner(req);
+  if (req.method === 'POST') {
+    const denied = ownerAuth(req);
+    if (denied) return json(req, res, denied.status, { error: denied.error });
+    if (limited(req, 'radar-post', 20)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
+    let body;
+    try { body = await readBody(req, 8192); } catch (err) { return json(req, res, 400, { error: err.message }); }
+    if (p === '/api/diine/radar/feedback') {
+      const r = radar.feedback({ situation: typeof body.situation === 'string' && /^s[a-f0-9]{10}$/.test(body.situation) ? body.situation : null, tags: Array.isArray(body.tags) ? body.tags.map(String).slice(0, 8) : [], text: typeof body.text === 'string' ? body.text : '', market: typeof body.market === 'string' ? body.market.slice(0, 120) : null });
+      return r.ok === false ? json(req, res, r.status || 400, r) : json(req, res, 200, r);
+    }
+    const h = p.match(/^\/api\/diine\/radar\/hypotheses\/(rh[a-z0-9]{6,24})\/apply$/);
+    if (h) { const r = radar.applyHypothesis(h[1]); return r.ok === false ? json(req, res, r.status || 400, r) : json(req, res, 200, r); }
+    return json(req, res, 404, { error: 'Not found.' });
+  }
+  if (limited(req, 'radar', 120)) return json(req, res, 429, { error: 'Too many requests. Try again in a minute.' });
+  if (p === '/api/diine/radar') return json(req, res, 200, { ...radar.overview(), owner, feedbackTags: radar.feedbackTags });
+  if (p === '/api/diine/radar/status') return json(req, res, 200, radar.status());
+  if (p === '/api/diine/radar/validation') { const v = radar.validation(); return json(req, res, 200, { ...v, hypotheses: v.hypotheses, owner }); }
+  if (p === '/api/diine/radar/sources') return json(req, res, 200, radar.sources());
+  if (p === '/api/diine/radar/health') return json(req, res, 200, radar.health());
+  if (p === '/api/diine/radar/feedback') { const list = radar.store.feedbackList(60); return json(req, res, 200, { owner, rows: list.map((f) => (owner ? f : { id: f.id, at: f.at, situation: f.situation, tags: f.tags, text: f.text ? '(owner’s words: shown with the password)' : null, hypothesis: f.hypothesis })) }); }
+  const m = p.match(/^\/api\/diine\/radar\/situation\/(s[a-f0-9]{10})$/);
+  if (m) {
+    const v = await radar.situation(m[1]);
+    if (!v) return json(req, res, 404, { error: 'The Radar is not following this situation now.' });
+    return json(req, res, 200, { ...v, owner, feedbackTags: radar.feedbackTags, feedback: v.feedback.map((f) => (owner ? f : { ...f, text: f.text ? '(owner’s words: shown with the password)' : null })) });
+  }
   void url;
   return json(req, res, 404, { error: 'Not found.' });
 }
@@ -372,6 +413,7 @@ async function route(req, res) {
   if (p.startsWith('/api/review/') && (req.method === 'GET' || req.method === 'POST')) return reviewRoute(req, res, p);
   if (p.startsWith('/api/diine/explain/') && req.method === 'POST') return diineRoute(req, res, p, url);
   if (p.startsWith('/api/diine/lab')) return labRoute(req, res, p, url);
+  if (p.startsWith('/api/diine/radar') && req.method === 'POST') return radarRoute(req, res, p, url);
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return send(req, res, 405, 'Method not allowed', 'text/plain; charset=utf-8', { allow: 'GET, HEAD' });
   }
@@ -443,7 +485,7 @@ server.listen(PORT, () => {
   for (const v of Object.values(VENUES)) if (v.enabled) v.mod.start();
   if (matcher) matcher.start();
   diine.start().catch((err) => console.warn(`[diine] failed to start: ${err.message}`));
-  research.start().then(() => lab.start()).catch((err) => console.warn(`[research] failed to start: ${err.message}`));
+  research.start().then(() => lab.start()).catch((err) => console.warn(`[research] failed to start: ${err.message}`)).finally(() => radar.start().catch((err) => console.warn(`[radar] failed to start: ${err.message}`)));
 });
 
 for (const sig of ['SIGTERM', 'SIGINT']) {

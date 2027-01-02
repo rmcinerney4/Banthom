@@ -511,7 +511,7 @@ export function trades(id, { sinceMs = Date.now() - 7 * 86400e3, maxPages = 3, r
   }, 8); // trade lists can hold thousands of rows each: keep only a few, just to share one fetch between callers
 }
 
-async function fetchTrades(m, id, { sinceMs, untilMs = Infinity, maxPages, run }) {
+async function fetchTrades(m, id, { sinceMs, untilMs = Infinity, maxPages, run, extra = null }) {
   const cid = m.conditionId || m.condition_id;
   if (!cid) throw new HttpError(404, 'This market has no condition id.');
   if (!m.closed) noteCondition(cid, id);
@@ -520,7 +520,7 @@ async function fetchTrades(m, id, { sinceMs, untilMs = Infinity, maxPages, run }
   let cursor = '';
   let truncated = false;
   for (let page = 0; page < maxPages; page++) {
-    const params = { condition: cid, limit: 1000, taker_only: 'true' };
+    const params = { condition: cid, limit: 1000, taker_only: 'true', ...(extra || {}) };
     if (cursor) params.cursor = cursor;
     const data = await getJSON(DATA, '/v2/trades', params, run);
     let oldest = Infinity;
@@ -583,6 +583,24 @@ export function walletBase(address, { research: slow = true } = {}) {
       error: st && st.error ? String(st.error.message || st.error) : null,
     };
   }, 600);
+}
+
+// A wallet's first activity, markets traded and all-time P&L from one request (GET /v2/user-stats), with
+// the oldest activity as a fallback when the join date is missing. For the Radar's new-account counts.
+export function walletStats(address, { research: slow = true } = {}) {
+  const a = address.toLowerCase();
+  return cached(dataCache.stats, a, 24 * 3600e3, async () => {
+    const run = slow ? research : interactive;
+    const st = await getJSON(DATA, '/v2/user-stats', { user: a }, run).catch((e) => ({ error: e }));
+    const stats = st && !st.error ? st.data : null;
+    let firstSeen = stats ? tsAny(stats.join_date) : null;
+    if (firstSeen == null) {
+      const first = await getJSON(DATA, '/v2/activity', { user: a, sort_direction: 'ASC', start: 1, limit: 1 }, run).catch(() => null);
+      const row = first && first.data && first.data[0];
+      firstSeen = row ? tsAny(row.timestamp) : null;
+    }
+    return { firstSeen, marketsTraded: stats ? num(stats.trades) : null, allTimePnl: stats ? num(stats.all_time_pnl) : null, known: firstSeen != null };
+  }, 5000);
 }
 
 // The wallet's last activity before time t (to tell a dormant wallet from an active one).
@@ -719,6 +737,31 @@ export function closedTrades(id, { sinceMs, untilMs, maxPages = 5 } = {}) {
   const m = dataCache.closed.get(String(id));
   if (!m) return Promise.reject(new HttpError(404, 'Unknown closed market'));
   return fetchTrades(m, String(id), { sinceMs, untilMs, maxPages, run: research });
+}
+
+// Trades of a resolved market at or above a dollar size (the Intelligence Radar's historical replays).
+// The market feed of /v2/trades ignores start/end and pages back from the newest trade, so filtering by
+// size (filter_type=CASH, filter_amount) is what lets a replay reach the days before a busy market's event.
+export function closedTradesLarge(id, { sinceMs, untilMs, minUsd = 250, maxPages = 20 } = {}) {
+  const m = dataCache.closed.get(String(id));
+  if (!m) return Promise.reject(new HttpError(404, 'Unknown closed market'));
+  return fetchTrades(m, String(id), { sinceMs, untilMs, maxPages, run: research, extra: { filter_type: 'CASH', filter_amount: minUsd } });
+}
+// Resolved markets matching a text query (Gamma /public-search, closed markets kept), registered so their
+// trades and price history can be read. For the Radar's historical cases.
+export async function searchClosed(q, { limit = 10 } = {}) {
+  const data = await getJSON(GAMMA, '/public-search', { q, keep_closed_markets: 1, events_status: 'closed', limit_per_type: limit, search_profiles: 'false', search_tags: 'false' }, research);
+  const out = [];
+  for (const ev of (data && data.events) || []) {
+    for (const mk of ev.markets || []) {
+      if (!(mk.conditionId || mk.condition_id)) continue;
+      dataCache.closed.set(String(mk.id), { closed: true, conditionId: mk.conditionId || mk.condition_id, version: mk.version, positionIds: mk.positionIds, clobTokenIds: mk.clobTokenIds });
+      out.push({ id: String(mk.id), conditionId: mk.conditionId || mk.condition_id, question: mk.question || mk.groupItemTitle || ev.title || '', eventTitle: ev.title || '', closed: !!mk.closed, outcome: outcomeOf(mk),
+        closes: ts(mk.closedTime || mk.endDate || mk.endDateIso), volume: num(mk.volumeNum ?? mk.volume) });
+    }
+  }
+  while (dataCache.closed.size > 2000) dataCache.closed.delete(dataCache.closed.keys().next().value);
+  return out;
 }
 
 // Which open Banthom market a condition id belongs to (for linking wallet activity).

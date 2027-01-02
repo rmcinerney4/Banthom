@@ -41,7 +41,7 @@ export const LAB = {
 };
 const ROLE_ORDER = { champion: 0, challenger: 1, experimental: 2, 'former-champion': 3 };
 
-export function createLearning({ research, hub, venues, sports = null, file, log = console.log, enabled = true }) {
+export function createLearning({ research, hub, venues, sports = null, radar = null, file, log = console.log, enabled = true }) {
   const L = { ready: false, reason: enabled ? 'starting' : 'switched off (DIINE_LAB=false)', db: null, busy: false, queue: [], entered: 0, beliefs: new Map(), lastSkip: new Map(), checked: new Map(), errors: [], integrity: null, startedAt: null, regimeAt: 0 };
   const err = (where, e) => { L.errors.push({ at: Date.now(), where, message: String((e && e.message) || e).slice(0, 300) }); if (L.errors.length > 50) L.errors.splice(0, L.errors.length - 50); log(`[lab] ${where}: ${(e && e.stack) || e}`); };
   let db; let book; let pf; let invest; let director; let autonomy; let assistant; let q;
@@ -642,6 +642,7 @@ export function createLearning({ research, hub, venues, sports = null, file, log
     if (!opened.ok) { L.reason = opened.reason; log(`[lab] not started: ${opened.reason}`); return; }
     db = opened; L.db = db;
     if (sports) sports.attachDb(db);
+    if (radar) radar.attachDb(db);
     const now = Date.now();
     q = {
       modelsActive: db.prepare('SELECT * FROM models WHERE retired_at IS NULL'), modelGet: db.prepare('SELECT * FROM models WHERE id = ?'), modelCount: db.prepare('SELECT COUNT(*) AS n FROM models'),

@@ -141,7 +141,7 @@ test('a Contextual Error report becomes a permanent regression case, private to 
   const own = (await get('/api/diine/sports', { 'x-review-key': 'test' })).body.reports.find((x) => x.id === sx.report);
   assert.match(own.data.text, /Cincinnati/);
   const integ = (await get('/api/diine/lab/integrity')).body;
-  assert.ok(integ.ok && integ.appendOnlyTriggers === integ.expectedTriggers && integ.expectedTriggers === 16, JSON.stringify(integ));
+  assert.ok(integ.ok && integ.appendOnlyTriggers === integ.expectedTriggers && integ.expectedTriggers === 28, JSON.stringify(integ));
 });
 
 test('shadow predictions are recorded pregame and frozen', async () => {

@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 
 export const SCHEMA_VERSION = 1;
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const APPEND_ONLY = ['journal', 'orders', 'postmortems', 'feedback', 'equity', 'reports', 'model_verdicts', 'sports_cases'];
+const APPEND_ONLY = ['journal', 'orders', 'postmortems', 'feedback', 'equity', 'reports', 'model_verdicts', 'sports_cases', 'radar_items', 'radar_signals', 'radar_assessments', 'radar_reviews', 'radar_feedback', 'radar_cases'];
 
 const DDL = `
 PRAGMA journal_mode = WAL;
@@ -104,6 +104,45 @@ CREATE TABLE IF NOT EXISTS sports_cases (
   id TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, category TEXT, league TEXT, market_kind TEXT,
   game TEXT, market TEXT, title TEXT NOT NULL, data TEXT NOT NULL, feedback TEXT);
 CREATE INDEX IF NOT EXISTS sports_cases_kind ON sports_cases (kind, at);
+-- Intelligence Radar (server/radar/store.mjs). Everything the Radar saw, concluded and predicted is kept:
+-- items, signals, assessments, reviews, feedback and validation replays are append-only; a prediction's
+-- terms are frozen when made and its outcome and later prices can each be written once.
+CREATE TABLE IF NOT EXISTS radar_items (
+  id TEXT PRIMARY KEY, at INTEGER NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, url TEXT,
+  published_at INTEGER, countries TEXT, themes TEXT, data TEXT);
+CREATE INDEX IF NOT EXISTS radar_items_at ON radar_items (at);
+CREATE TABLE IF NOT EXISTS radar_signals (
+  id TEXT PRIMARY KEY, at INTEGER NOT NULL, situation TEXT NOT NULL, grp TEXT NOT NULL, kind TEXT NOT NULL, market TEXT,
+  strength REAL NOT NULL, direction INTEGER, source_at INTEGER, text TEXT NOT NULL, data TEXT);
+CREATE INDEX IF NOT EXISTS radar_signals_sit ON radar_signals (situation, at);
+CREATE TABLE IF NOT EXISTS radar_assessments (
+  id TEXT PRIMARY KEY, at INTEGER NOT NULL, situation TEXT NOT NULL, stage TEXT NOT NULL, prev_stage TEXT, level INTEGER NOT NULL,
+  groups TEXT NOT NULL, verdict TEXT, lean INTEGER, title TEXT, family TEXT, data TEXT);
+CREATE INDEX IF NOT EXISTS radar_assessments_sit ON radar_assessments (situation, at);
+CREATE TABLE IF NOT EXISTS radar_predictions (
+  id TEXT PRIMARY KEY, at INTEGER NOT NULL, situation TEXT NOT NULL, family TEXT, stage TEXT NOT NULL, level INTEGER NOT NULL,
+  market TEXT NOT NULL, venue TEXT, title TEXT, category TEXT, side TEXT NOT NULL, price REAL, ask REAL, closes INTEGER,
+  first_signal_at INTEGER, first_group TEXT, groups TEXT, kinds TEXT, restricted INTEGER NOT NULL DEFAULT 0, method TEXT NOT NULL,
+  y INTEGER, resolved_at INTEGER, p1 REAL, p6 REAL, p24 REAL, reaction_at INTEGER, graded_at INTEGER);
+CREATE INDEX IF NOT EXISTS radar_predictions_open ON radar_predictions (y, closes);
+CREATE INDEX IF NOT EXISTS radar_predictions_sit ON radar_predictions (situation, at);
+CREATE TRIGGER IF NOT EXISTS radar_predictions_frozen BEFORE UPDATE ON radar_predictions
+  WHEN NEW.at IS NOT OLD.at OR NEW.situation IS NOT OLD.situation OR NEW.stage IS NOT OLD.stage OR NEW.level IS NOT OLD.level
+    OR NEW.market IS NOT OLD.market OR NEW.side IS NOT OLD.side OR NEW.price IS NOT OLD.price OR NEW.ask IS NOT OLD.ask
+    OR NEW.first_signal_at IS NOT OLD.first_signal_at OR NEW.groups IS NOT OLD.groups OR NEW.method IS NOT OLD.method
+    OR (OLD.y IS NOT NULL AND (NEW.y IS NOT OLD.y OR NEW.resolved_at IS NOT OLD.resolved_at OR NEW.graded_at IS NOT OLD.graded_at)) OR (OLD.p1 IS NOT NULL AND NEW.p1 IS NOT OLD.p1)
+    OR (OLD.p6 IS NOT NULL AND NEW.p6 IS NOT OLD.p6) OR (OLD.p24 IS NOT NULL AND NEW.p24 IS NOT OLD.p24)
+    OR (OLD.reaction_at IS NOT NULL AND NEW.reaction_at IS NOT OLD.reaction_at)
+  BEGIN SELECT RAISE(ABORT, 'a radar prediction cannot be changed once made; its outcome and later prices are written once'); END;
+CREATE TRIGGER IF NOT EXISTS radar_predictions_kept BEFORE DELETE ON radar_predictions BEGIN SELECT RAISE(ABORT, 'radar predictions are kept'); END;
+CREATE TABLE IF NOT EXISTS radar_reviews (id TEXT PRIMARY KEY, at INTEGER NOT NULL, prediction TEXT NOT NULL, situation TEXT, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS radar_feedback (id TEXT PRIMARY KEY, at INTEGER NOT NULL, situation TEXT, tags TEXT NOT NULL, text TEXT, hypothesis TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS radar_hypotheses (
+  id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, source TEXT NOT NULL, feedback TEXT, text TEXT NOT NULL,
+  test TEXT NOT NULL, action TEXT, status TEXT NOT NULL, result TEXT, applied_at INTEGER);
+CREATE TABLE IF NOT EXISTS radar_cases (id TEXT PRIMARY KEY, at INTEGER NOT NULL, case_id TEXT NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS radar_cases_case ON radar_cases (case_id, at);
+CREATE TABLE IF NOT EXISTS radar_wallets (address TEXT PRIMARY KEY, first_seen INTEGER, markets INTEGER, pnl REAL, checked_at INTEGER NOT NULL) WITHOUT ROWID;
 `;
 
 export async function openLearningDb(file, { log = console.log } = {}) {

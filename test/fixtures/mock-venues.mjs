@@ -16,6 +16,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { researchData } from './research-data.mjs';
 import { sportsData } from './sports-data.mjs';
+import { radarData } from './radar-data.mjs';
 
 const KPORT = Number(process.argv[2]) || 4999;
 const PPORT = Number(process.argv[3]) || 4998;
@@ -26,6 +27,10 @@ const iso = (t) => new Date(t).toISOString();
 let seed = 7;
 const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
 const d4 = (c) => (c / 100).toFixed(4);
+// The Fed meeting markets name the current month (the research tests link an FOMC statement from two hours
+// ago to the market for this month's meeting).
+const FED_MONTH = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'long' }).format(NOW);
+const FED_YEAR = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric' }).format(NOW);
 
 // ---------------------------------------------------------------- Kalshi
 const kSeries = [
@@ -42,7 +47,7 @@ const kMarket = (ticker, event, label, bid, ask, prevBid, prevAsk, vol24, oi, cl
   rules_primary: `If ${label} for ${event}, the market resolves to Yes.`, rules_secondary: '',
 });
 const kEvents = [
-  { event_ticker: 'KXFED-26DEC', series_ticker: 'KXFED', title: 'Fed decision in December 2026?', mutually_exclusive: true, markets: [
+  { event_ticker: 'KXFED-26DEC', series_ticker: 'KXFED', title: `Fed decision in ${FED_MONTH} ${FED_YEAR}?`, mutually_exclusive: true, markets: [
     kMarket('KXFED-26DEC-CUT25', 'KXFED-26DEC', 'Cut 25bps', 61, 63, 60, 62, 30000, 90000, NOW + 8 * D),
     kMarket('KXFED-26DEC-HOLD', 'KXFED-26DEC', 'Hold', 35, 37, 36, 38, 22000, 70000, NOW + 8 * D),
   ] },
@@ -194,7 +199,7 @@ const pMarket = (id, ev, q, group, bid, ask, ch, vol24, liq, closes, fee = { rat
 const evApple = pEvent('9100', 'Will Apple announce a foldable iPhone by December 31, 2026?', ['Tech']);
 const evBtc = pEvent('9200', 'Will Bitcoin be above $100,000 on December 31, 2026?', ['Crypto']);
 const evAI = pEvent('9300', 'Which company has the best AI model end of 2026?', ['Tech'], true);
-const evFed = pEvent('9400', 'Fed decision in December?', ['Economy'], true);
+const evFed = pEvent('9400', `Fed decision in ${FED_MONTH}?`, ['Economy'], true);
 const evGame = pEvent('9500', 'Lakers vs. Celtics', ['NBA', 'Sports']);
 const evSenate = pEvent('9600', 'Will the Senate confirm the Fed chair nominee by December 20?', ['Politics']);
 const pMarkets = [
@@ -203,11 +208,14 @@ const pMarkets = [
   pMarket(701, evAI, 'Will Google have the best AI model end of 2026?', 'Google', 40, 42, 0.5, 30000, 50000, NOW + 22 * D),
   pMarket(702, evAI, 'Will OpenAI have the best AI model end of 2026?', 'OpenAI', 35, 37, -0.5, 26000, 50000, NOW + 22 * D),
   pMarket(703, evAI, 'Will Anthropic have the best AI model end of 2026?', 'Anthropic', 29, 31, 0.2, 22000, 50000, NOW + 22 * D),
-  pMarket(801, evFed, 'Fed decreases interest rates by 25 bps after December 2026 meeting?', '25 bps decrease', 60, 62, 1, 60000, 200000, NOW + 8 * D),
-  pMarket(802, evFed, 'No change in Fed interest rates after December 2026 meeting?', 'No change', 36, 38, -1, 40000, 150000, NOW + 8 * D),
+  pMarket(801, evFed, `Fed decreases interest rates by 25 bps after ${FED_MONTH} ${FED_YEAR} meeting?`, '25 bps decrease', 60, 62, 1, 60000, 200000, NOW + 8 * D),
+  pMarket(802, evFed, `No change in Fed interest rates after ${FED_MONTH} ${FED_YEAR} meeting?`, 'No change', 36, 38, -1, 40000, 150000, NOW + 8 * D),
   pMarket(901, evGame, 'Lakers vs. Celtics', null, 53, 55, 1, 70000, 90000, NOW + 2 * D, { rate: 0.05, exponent: 1, takerOnly: true }),
   pMarket(1001, evSenate, evSenate.title, null, 98, 99, 58.5, 400000, 60000, NOW + 2 * D),
 ];
+// Intelligence Radar scenario (test/fixtures/radar-data.mjs), only when MOCK_RADAR=1.
+const RD = process.env.MOCK_RADAR === '1' ? radarData(NOW, { pMarket, pEvent }) : null;
+if (RD) pMarkets.push(...RD.markets);
 const DECIDED_AT = NOW - 12 * H; // 1001 jumps 40¢ → 98.5¢ here
 pMarkets.find((m) => m.id === '901').outcomes = JSON.stringify(['Lakers', 'Celtics']);
 if (R) for (const x of R.pExtra) { const ev = pEvent(`9${x.id}`, x.title, x.tags); pMarkets.push(pMarket(Number(x.id), ev, x.q, null, x.bid, x.ask, 0, 50000, 80000, NOW + 10 * D)); }
@@ -242,11 +250,13 @@ for (const m of pMarkets) {
   list.sort((a, b) => b.timestamp - a.timestamp);
   pTrades.set(m.conditionId, list);
 }
+if (RD) for (const [k, v] of RD.trades) pTrades.set(k, v);
 const pHistory = (token) => {
   const id = token.slice(0, -1);
   const m = pById.get(id);
   const yes = token.endsWith('1');
   const out = [];
+  if (RD && (RD.markets.some((x) => x.id === id) || id === RD.closed.id)) return RD.history(id).map((p) => ({ timestamp: Math.floor(p.t / 1000), price: (yes ? p.v : 100 - p.v) / 100 }));
   if (id === '1101') {
     // The resolved market: 45¢ until a day before close, then 2¢.
     for (let h = 7 * 24; h >= 0; h--) {
@@ -314,7 +324,7 @@ function polymarket(url, res) {
   const q = url.searchParams;
   const send = (o, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (p === '/markets/keyset') return send({ markets: pMarkets, next_cursor: '' });
-  if (p === '/markets') return send(q.get('closed') === 'true' && Number(q.get('offset') || 0) === 0 ? [pClosed] : []);
+  if (p === '/markets') return send(q.get('closed') === 'true' && Number(q.get('offset') || 0) === 0 ? [pClosed, ...(RD ? [RD.closed] : [])] : []);
   if (p === '/markets/1101') return send(pClosed);
   let m = p.match(/^\/markets\/(\d+)$/);
   if (m) return pById.get(m[1]) ? send(pById.get(m[1])) : send({ error: 'not found' }, 404);
@@ -329,6 +339,8 @@ function polymarket(url, res) {
     const more = start + lim < list.length;
     return send({ data: list.slice(start, start + lim), pagination: { has_more: more, limit: lim, offset: start, next_cursor: more ? String(start + lim) : null } });
   }
+  if (RD && p === '/v2/activity') { const a = RD.activity(String(q.get('user') || '').toLowerCase(), q); if (a) return send(a); }
+  if (RD && p === '/v2/user-stats') { const a = RD.stats(String(q.get('user') || '').toLowerCase()); if (a) return send(a); }
   if (p === '/v2/activity') return send(activityFor(String(q.get('user') || '').toLowerCase(), q));
   if (p === '/v2/user-stats') {
     const u = String(q.get('user') || '').toLowerCase();
@@ -348,7 +360,20 @@ function polymarket(url, res) {
     }
     return send({ data: [], pagination: { has_more: false } });
   }
+  if (RD && p === '/gdelt') { const g = RD.gdelt(q); if (g) return send(g); }
+  if (RD && p === '/public-search') return send(RD.search(q));
+  if (RD && p === `/markets/${RD.closed.id}`) return send(RD.closed);
   if (p === '/gdelt') return send(gdelt(q));
+  if (RD) {
+    const text = (body, type) => { res.writeHead(200, { 'content-type': type }); res.end(body); };
+    if (p === '/_res/rss/TAsTWs.xml') return text(RD.advisories, 'application/rss+xml');
+    if (p === '/api/v1/public-inspection-documents/current.json') return send(RD.inspection);
+    if (p === '/api/v1/documents.json') return send(RD.documents(q));
+    if (p === '/presidential-actions/feed/') return text(RD.wh('actions'), 'application/rss+xml');
+    if (p === '/news/feed/') return text(RD.wh('news'), 'application/rss+xml');
+    const pv = p.match(/^\/api\/rest_v1\/metrics\/pageviews\/per-article\/en\.wikipedia\/all-access\/user\/([^/]+)\//);
+    if (pv) return send(RD.pageviews(decodeURIComponent(pv[1])));
+  }
   if (SP) {
     // The Odds API, for the sports tests.
     m = p.match(/^\/v4\/sports\/([a-z_]+)\/odds$/);
